@@ -23,7 +23,7 @@ public sealed record AppointmentConfirmedOutbox(
     int AppointmentId,
     string DoctorName,
     string PatientName,
-    string PatientEmail,
+    string? PatientEmail,
     DateTime AppointmentDateTime);
 
 public sealed record AppointmentRescheduledOutbox(

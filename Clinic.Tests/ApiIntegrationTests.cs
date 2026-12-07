@@ -235,12 +235,18 @@ public class ApiIntegrationTests : IClassFixture<ClinicApiFactory>
         var getApptRes = await client.SendAsync(getApptReq);
         Assert.Equal(HttpStatusCode.OK, getApptRes.StatusCode);
 
-        // Change password and login with new password.
+        // Change password and verify old refresh token is revoked + new password works.
+        var preChangeLogin = await client.PostAsJsonAsync("/api/auth/login", new { email, password = "P@ssw0rd1" });
+        var oldRefreshToken = (await ReadJson(preChangeLogin)).GetProperty("refreshToken").GetString()!;
+
         using var changePassReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/change-password");
         changePassReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         changePassReq.Content = JsonContent.Create(new { currentPassword = "P@ssw0rd1", newPassword = "NewP@ssw0rd2" });
         var changePassRes = await client.SendAsync(changePassReq);
         Assert.Equal(HttpStatusCode.OK, changePassRes.StatusCode);
+
+        var refreshAfterChange = await client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = oldRefreshToken });
+        Assert.Equal(HttpStatusCode.Unauthorized, refreshAfterChange.StatusCode);
 
         var relogin = await client.PostAsJsonAsync("/api/auth/login", new { email, password = "NewP@ssw0rd2" });
         Assert.Equal(HttpStatusCode.OK, relogin.StatusCode);

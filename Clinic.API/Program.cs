@@ -167,7 +167,7 @@ try
             policy.WithOrigins(allowedOrigins)
                   .AllowAnyHeader()
                   .AllowAnyMethod();
-            if (allowedOrigins.Length > 0)
+            if (allowedOrigins.Length > 0 && !allowedOrigins.Contains("*"))
                 policy.AllowCredentials();
         });
     });

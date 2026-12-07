@@ -47,7 +47,7 @@ public class OutboxProcessor : IOutboxProcessor
                 .ToListAsync(cancellationToken);
 
             await ProcessBatchAsync(messages, cancellationToken);
-            await tx.CommitAsync(cancellationToken);
+            await tx.CommitAsync(CancellationToken.None);
         }
         else
         {
@@ -72,9 +72,10 @@ public class OutboxProcessor : IOutboxProcessor
         foreach (var message in messages)
         {
             var pendingNotifications = new List<(Notification Notification, string? TargetUserId)>();
+            var pendingOutboxMessages = new List<OutboxMessage>();
             try
             {
-                await DispatchAsync(message, batchContext, pendingNotifications, cancellationToken);
+                await DispatchAsync(message, batchContext, pendingNotifications, pendingOutboxMessages, cancellationToken);
 
                 foreach (var (notification, targetUserId) in pendingNotifications)
                 {
@@ -82,6 +83,9 @@ public class OutboxProcessor : IOutboxProcessor
                     if (!string.IsNullOrWhiteSpace(targetUserId))
                         realtimeDispatches.Add((targetUserId, notification));
                 }
+
+                if (pendingOutboxMessages.Count > 0)
+                    _db.OutboxMessages.AddRange(pendingOutboxMessages);
 
                 message.ProcessedOnUtc = _clock.UtcNow;
                 message.Error = null;
@@ -97,7 +101,7 @@ public class OutboxProcessor : IOutboxProcessor
             }
         }
 
-        await _db.SaveChangesAsync(cancellationToken);
+        await _db.SaveChangesAsync(CancellationToken.None);
 
         if (_realtime is not null)
         {
@@ -234,6 +238,7 @@ public class OutboxProcessor : IOutboxProcessor
         OutboxMessage message,
         BatchContext ctx,
         List<(Notification Notification, string? TargetUserId)> pendingNotifications,
+        List<OutboxMessage> pendingOutboxMessages,
         CancellationToken cancellationToken)
     {
         switch (message.Type)
@@ -263,7 +268,7 @@ public class OutboxProcessor : IOutboxProcessor
                                 "SMS delivery failed for doctor {DoctorId} on appointment {AppointmentId}; enqueuing independent SMS retry.",
                                 doctor.Id, payload.AppointmentId);
 
-                            _db.OutboxMessages.Add(new OutboxMessage
+                            pendingOutboxMessages.Add(new OutboxMessage
                             {
                                 Type = OutboxMessageTypes.SendDoctorSms,
                                 Payload = JsonSerializer.Serialize(new SendDoctorSmsOutbox(
@@ -295,8 +300,11 @@ public class OutboxProcessor : IOutboxProcessor
                         text: $"Your appointment with {payload.DoctorName} on {payload.AppointmentDateTime:g} is confirmed.");
                 }
 
-                await _email.SendAsync(payload.PatientEmail, "Appointment Confirmed",
-                    $"Dear {payload.PatientName}, your appointment with {payload.DoctorName} on {payload.AppointmentDateTime:f} has been confirmed.");
+                if (!string.IsNullOrWhiteSpace(payload.PatientEmail))
+                {
+                    await _email.SendAsync(payload.PatientEmail, "Appointment Confirmed",
+                        $"Dear {payload.PatientName}, your appointment with {payload.DoctorName} on {payload.AppointmentDateTime:f} has been confirmed.");
+                }
                 break;
             }
             case OutboxMessageTypes.AppointmentRescheduled:

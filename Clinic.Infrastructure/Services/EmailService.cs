@@ -37,7 +37,8 @@ public class EmailService : IEmailService
 
         using var client = new SmtpClient(_settings.Host, _settings.Port)
         {
-            EnableSsl = _settings.EnableSsl
+            EnableSsl = _settings.EnableSsl,
+            Timeout = 15000
         };
 
         if (!string.IsNullOrWhiteSpace(_settings.Username))

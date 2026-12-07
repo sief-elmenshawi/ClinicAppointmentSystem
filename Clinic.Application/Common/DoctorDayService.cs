@@ -87,8 +87,8 @@ public class DoctorDayService
             var availableCount = 0;
             foreach (var wh in workingHours)
             {
-                var slotStart = date.ToDateTime(TimeOnly.FromTimeSpan(wh.StartTime));
-                var shiftEnd = date.ToDateTime(TimeOnly.FromTimeSpan(wh.EndTime));
+                var slotStart = dayStart.Add(wh.StartTime);
+                var shiftEnd = dayStart.Add(wh.EndTime);
 
                 while (slotStart.AddMinutes(wh.SlotDurationMinutes) <= shiftEnd)
                 {

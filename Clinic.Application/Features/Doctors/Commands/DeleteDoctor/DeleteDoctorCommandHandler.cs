@@ -1,5 +1,7 @@
-﻿using Clinic.Application.Common;
+﻿using System.Text.Json;
+using Clinic.Application.Common;
 using Clinic.Application.Interfaces;
+using Clinic.Domain.Entities;
 using Clinic.Domain.Enums;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -10,15 +12,18 @@ public class DeleteDoctorCommandHandler : IRequestHandler<DeleteDoctorCommand, R
 {
     private readonly IApplicationDbContext _context;
     private readonly IIdentityService _identityService;
+    private readonly IClinicClock _clock;
     private readonly ICacheService _cache;
 
     public DeleteDoctorCommandHandler(
         IApplicationDbContext context,
         IIdentityService identityService,
+        IClinicClock clock,
         ICacheService cache)
     {
         _context = context;
         _identityService = identityService;
+        _clock = clock;
         _cache = cache;
     }
 
@@ -32,27 +37,45 @@ public class DeleteDoctorCommandHandler : IRequestHandler<DeleteDoctorCommand, R
 
         // Soft Delete
         doctor.IsDeleted = true;
-        doctor.DeletedAt = DateTime.UtcNow;
+        doctor.DeletedAt = _clock.UtcNow;
 
-        // Cancel upcoming Pending/Confirmed appointments for this doctor.
+        // Cancel upcoming Pending/Confirmed appointments for this doctor and notify patients.
         var upcomingAppointments = await _context.Appointments
+            .Include(a => a.Patient)
             .Where(a => a.DoctorId == doctor.Id
                         && (a.Status == AppointmentStatus.Pending || a.Status == AppointmentStatus.Confirmed))
             .ToListAsync(cancellationToken);
 
-        foreach (var appt in upcomingAppointments)
+        if (upcomingAppointments.Count > 0)
         {
-            appt.Status = AppointmentStatus.Cancelled;
+            var emailsByUserId = await _identityService.GetUserEmailsByIdsAsync(
+                upcomingAppointments.Select(a => a.Patient.ApplicationUserId),
+                cancellationToken);
+
+            foreach (var appt in upcomingAppointments)
+            {
+                appt.Status = AppointmentStatus.Cancelled;
+                emailsByUserId.TryGetValue(appt.Patient.ApplicationUserId, out var email);
+
+                _context.OutboxMessages.Add(new OutboxMessage
+                {
+                    Type = OutboxMessageTypes.AppointmentCancelled,
+                    Payload = JsonSerializer.Serialize(new AppointmentCancelledOutbox(
+                        appt.Id,
+                        doctor.Id,
+                        appt.PatientId,
+                        doctor.FullName,
+                        appt.Patient.FullName,
+                        email,
+                        appt.AppointmentDateTime,
+                        "Doctor profile removed"))
+                });
+            }
         }
 
         // Revoke active refresh tokens and lock out the linked identity account.
-        var activeTokens = await _context.RefreshTokens
-            .Where(t => t.UserId == doctor.ApplicationUserId && !t.IsRevoked)
-            .ToListAsync(cancellationToken);
-        foreach (var token in activeTokens)
-        {
-            token.IsRevoked = true;
-        }
+        await RefreshTokenRevocationHelper.RevokeAllActiveForUserAsync(
+            _context, doctor.ApplicationUserId, _clock.UtcNow, saveChanges: false, cancellationToken);
 
         await _context.SaveChangesAsync(cancellationToken);
 

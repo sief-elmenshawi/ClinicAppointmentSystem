@@ -73,16 +73,13 @@ public class ConfirmAppointmentCommandHandler
             if (patient is not null)
             {
                 var email = await _identityService.GetUserEmailAsync(patient.ApplicationUserId);
-                if (!string.IsNullOrWhiteSpace(email))
+                _context.OutboxMessages.Add(new Domain.Entities.OutboxMessage
                 {
-                    _context.OutboxMessages.Add(new Domain.Entities.OutboxMessage
-                    {
-                        Type = OutboxMessageTypes.AppointmentConfirmed,
-                        Payload = JsonSerializer.Serialize(new AppointmentConfirmedOutbox(
-                            appointment.Id, doctor.FullName, patient.FullName, email, appointment.AppointmentDateTime))
-                    });
-                    await _context.SaveChangesAsync(cancellationToken);
-                }
+                    Type = OutboxMessageTypes.AppointmentConfirmed,
+                    Payload = JsonSerializer.Serialize(new AppointmentConfirmedOutbox(
+                        appointment.Id, doctor.FullName, patient.FullName, email, appointment.AppointmentDateTime))
+                });
+                await _context.SaveChangesAsync(cancellationToken);
             }
         }
         catch (Exception ex)

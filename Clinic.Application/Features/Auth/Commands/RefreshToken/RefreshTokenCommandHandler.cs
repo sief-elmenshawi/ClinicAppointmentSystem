@@ -98,18 +98,9 @@ public class RefreshTokenCommandHandler : IRequestHandler<RefreshTokenCommand, R
         return Result<AuthResultDto>.Success(new AuthResultDto(newAccessToken, newRefreshToken));
     }
 
-    private async Task RevokeAllActiveTokensAsync(string userId, DateTime now, CancellationToken cancellationToken)
-    {
-        var activeTokens = await _context.RefreshTokens
-            .Where(t => t.UserId == userId && !t.IsRevoked && t.ExpiresAt > now)
-            .ToListAsync(cancellationToken);
-
-        foreach (var t in activeTokens)
-            t.IsRevoked = true;
-
-        if (activeTokens.Count > 0)
-            await _context.SaveChangesAsync(cancellationToken);
-    }
+    private Task RevokeAllActiveTokensAsync(string userId, DateTime now, CancellationToken cancellationToken)
+        => RefreshTokenRevocationHelper.RevokeAllActiveForUserAsync(
+            _context, userId, now, saveChanges: true, cancellationToken);
 
     private static string? TryReadUserIdFromJwt(string accessToken)
     {

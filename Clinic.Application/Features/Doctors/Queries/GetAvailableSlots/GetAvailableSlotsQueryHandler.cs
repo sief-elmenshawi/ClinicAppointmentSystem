@@ -80,10 +80,11 @@ public class GetAvailableSlotsQueryHandler
         var availableSlots = new List<AvailableSlotDto>();
         var now = _clock.Now;
 
+        var dayBase = request.Date.ToDateTime(TimeOnly.MinValue);
         foreach (var wh in workingHours)
         {
-            var slotStart = request.Date.ToDateTime(TimeOnly.FromTimeSpan(wh.StartTime));
-            var shiftEnd = request.Date.ToDateTime(TimeOnly.FromTimeSpan(wh.EndTime));
+            var slotStart = dayBase.Add(wh.StartTime);
+            var shiftEnd = dayBase.Add(wh.EndTime);
 
             while (slotStart.AddMinutes(wh.SlotDurationMinutes) <= shiftEnd)
             {

@@ -8,11 +8,19 @@ public class ChangePasswordCommandHandler : IRequestHandler<ChangePasswordComman
 {
     private readonly ICurrentUserService _currentUserService;
     private readonly IIdentityService _identityService;
+    private readonly IApplicationDbContext _context;
+    private readonly IClinicClock _clock;
 
-    public ChangePasswordCommandHandler(ICurrentUserService currentUserService, IIdentityService identityService)
+    public ChangePasswordCommandHandler(
+        ICurrentUserService currentUserService,
+        IIdentityService identityService,
+        IApplicationDbContext context,
+        IClinicClock clock)
     {
         _currentUserService = currentUserService;
         _identityService = identityService;
+        _context = context;
+        _clock = clock;
     }
 
     public async Task<Result<bool>> Handle(ChangePasswordCommand request, CancellationToken cancellationToken)
@@ -24,8 +32,12 @@ public class ChangePasswordCommandHandler : IRequestHandler<ChangePasswordComman
         var (succeeded, error) = await _identityService.ChangePasswordAsync(
             userId, request.CurrentPassword, request.NewPassword);
 
-        return succeeded
-            ? Result<bool>.Success(true)
-            : Result<bool>.Failure(error ?? AppMessages.UnexpectedError);
+        if (!succeeded)
+            return Result<bool>.Failure(error ?? AppMessages.UnexpectedError);
+
+        await RefreshTokenRevocationHelper.RevokeAllActiveForUserAsync(
+            _context, userId, _clock.UtcNow, saveChanges: true, cancellationToken);
+
+        return Result<bool>.Success(true);
     }
 }

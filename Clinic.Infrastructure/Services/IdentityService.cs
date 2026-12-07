@@ -75,6 +75,12 @@ public class IdentityService : IIdentityService
         return user?.Email;
     }
 
+    public async Task<string?> GetUserIdByEmailAsync(string email)
+    {
+        var user = await _userManager.FindByEmailAsync(email);
+        return user?.Id;
+    }
+
     public async Task<Dictionary<string, string?>> GetUserEmailsByIdsAsync(
         IEnumerable<string> userIds, CancellationToken cancellationToken = default)
     {

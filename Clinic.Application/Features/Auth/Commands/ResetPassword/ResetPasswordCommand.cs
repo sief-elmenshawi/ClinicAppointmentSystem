@@ -20,10 +20,17 @@ public class ResetPasswordCommandValidator : AbstractValidator<ResetPasswordComm
 public class ResetPasswordCommandHandler : IRequestHandler<ResetPasswordCommand, Result<bool>>
 {
     private readonly IIdentityService _identityService;
+    private readonly IApplicationDbContext _context;
+    private readonly IClinicClock _clock;
 
-    public ResetPasswordCommandHandler(IIdentityService identityService)
+    public ResetPasswordCommandHandler(
+        IIdentityService identityService,
+        IApplicationDbContext context,
+        IClinicClock clock)
     {
         _identityService = identityService;
+        _context = context;
+        _clock = clock;
     }
 
     public async Task<Result<bool>> Handle(ResetPasswordCommand request, CancellationToken cancellationToken)
@@ -31,8 +38,16 @@ public class ResetPasswordCommandHandler : IRequestHandler<ResetPasswordCommand,
         var (succeeded, error) = await _identityService.ResetPasswordAsync(
             request.Email, request.Token, request.NewPassword);
 
-        return succeeded
-            ? Result<bool>.Success(true)
-            : Result<bool>.Failure(error ?? AppMessages.UnexpectedError);
+        if (!succeeded)
+            return Result<bool>.Failure(error ?? AppMessages.UnexpectedError);
+
+        var userId = await _identityService.GetUserIdByEmailAsync(request.Email);
+        if (!string.IsNullOrWhiteSpace(userId))
+        {
+            await RefreshTokenRevocationHelper.RevokeAllActiveForUserAsync(
+                _context, userId, _clock.UtcNow, saveChanges: true, cancellationToken);
+        }
+
+        return Result<bool>.Success(true);
     }
 }

@@ -141,7 +141,10 @@ public static class DependencyInjection
         services.AddScoped<IOutboxProcessor, OutboxProcessor>();
         services.AddSingleton<IRealtimeNotifier, NoopRealtimeNotifier>();
         services.AddScoped<IEmailService, EmailService>();
-        services.AddHttpClient<ISmsSender, SmsSender>();
+        services.AddHttpClient<ISmsSender, SmsSender>(client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(15);
+        });
 
         var health = services.AddHealthChecks()
             .AddDbContextCheck<ApplicationDbContext>(name: "database", tags: new[] { "ready" });

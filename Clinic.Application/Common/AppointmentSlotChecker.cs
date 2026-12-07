@@ -32,8 +32,11 @@ public static class AppointmentSlotChecker
         if (workingHour is null)
             return Result<bool>.Failure(AppMessages.OutsideWorkingHours);
 
-        var minutesFromStart = (timeOfDay - workingHour.StartTime).TotalMinutes;
-        if (minutesFromStart % workingHour.SlotDurationMinutes != 0)
+        var slotDuration = TimeSpan.FromMinutes(workingHour.SlotDurationMinutes);
+        if (timeOfDay + slotDuration > workingHour.EndTime)
+            return Result<bool>.Failure(AppMessages.OutsideWorkingHours);
+
+        if ((timeOfDay - workingHour.StartTime).Ticks % slotDuration.Ticks != 0)
             return Result<bool>.Failure(AppMessages.InvalidAppointmentSlot);
 
         var alreadyBooked = await context.Appointments

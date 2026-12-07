@@ -72,11 +72,14 @@ public class AuditLoggingBehavior<TRequest, TResponse> : IPipelineBehavior<TRequ
         }
     }
 
+    private const int MaxRequestDataLength = 4000;
+
     private static string SerializeSafely(TRequest request)
     {
         var jsonNode = JsonSerializer.SerializeToNode(request);
         RedactNode(jsonNode);
-        return jsonNode?.ToJsonString() ?? string.Empty;
+        var json = jsonNode?.ToJsonString() ?? string.Empty;
+        return json.Length > MaxRequestDataLength ? json[..MaxRequestDataLength] : json;
     }
 
     private static void RedactNode(JsonNode? node)
