@@ -16,36 +16,49 @@ namespace Clinic.Tests;
 
 public class LocalDbE2ETests
 {
-    private static async Task<bool> IsLocalDbAvailableAsync()
+    private static async Task<string?> ResolveMasterConnectionStringAsync()
     {
-        if (!OperatingSystem.IsWindows())
-            return false;
+        var envConn = Environment.GetEnvironmentVariable("CLINIC_E2E_CONNECTION_STRING");
+        if (!string.IsNullOrWhiteSpace(envConn))
+        {
+            await using var conn = new SqlConnection(envConn);
+            await conn.OpenAsync();
+            return envConn;
+        }
 
+        if (!OperatingSystem.IsWindows())
+            return null;
+
+        const string localDbMaster =
+            "Server=(localdb)\\MSSQLLocalDB;Database=master;Integrated Security=True;TrustServerCertificate=True;Connect Timeout=3";
         try
         {
-            await using var conn = new SqlConnection(
-                "Server=(localdb)\\MSSQLLocalDB;Database=master;Integrated Security=True;TrustServerCertificate=True;Connect Timeout=3");
+            await using var conn = new SqlConnection(localDbMaster);
             await conn.OpenAsync();
-            return true;
+            return localDbMaster;
         }
         catch
         {
-            return false;
+            return null;
         }
     }
 
     [Fact]
     public async Task SqlServerLocalDb_Migrations_UniqueIndex_And_OutboxUpdLock_Work()
     {
-        if (!await IsLocalDbAvailableAsync())
+        var masterConn = await ResolveMasterConnectionStringAsync();
+        if (string.IsNullOrWhiteSpace(masterConn))
             return;
 
         var dbName = "ClinicE2E_" + Guid.NewGuid().ToString("N");
-        var connString =
-            $"Server=(localdb)\\MSSQLLocalDB;Database={dbName};Integrated Security=True;TrustServerCertificate=True;MultipleActiveResultSets=true";
+        var builder = new SqlConnectionStringBuilder(masterConn)
+        {
+            InitialCatalog = dbName,
+            MultipleActiveResultSets = true
+        };
 
         var options = new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlServer(connString)
+            .UseSqlServer(builder.ConnectionString)
             .Options;
 
         await using var db = new ApplicationDbContext(options);

@@ -5,11 +5,13 @@ using Clinic.Application.Features.Doctors.Commands.CreateDoctor;
 using Clinic.Application.Features.Doctors.Commands.DeleteDoctor;
 using Clinic.Application.Features.Doctors.Commands.DeleteUnavailability;
 using Clinic.Application.Features.Doctors.Commands.DeleteWorkingHour;
+using Clinic.Application.Features.Doctors.Commands.RestoreDoctor;
 using Clinic.Application.Features.Doctors.Commands.UpdateCurrentDoctor;
 using Clinic.Application.Features.Doctors.Commands.UpdateDoctor;
 using Clinic.Application.Features.Doctors.Queries.GetAllDoctors;
 using Clinic.Application.Features.Doctors.Queries.GetAvailableSlots;
 using Clinic.Application.Features.Doctors.Queries.GetCurrentDoctor;
+using Clinic.Application.Features.Doctors.Queries.GetDeletedDoctors;
 using Clinic.Application.Features.Doctors.Queries.GetDoctorRatings;
 using Clinic.Application.Features.Doctors.Queries.GetDoctorsBySpecialization;
 using Clinic.Application.Features.Doctors.Queries.GetDoctorUnavailabilities;
@@ -71,6 +73,14 @@ public class DoctorsController : ApiControllerBase
         return result.ToHttpResult();
     }
 
+    [Authorize(Roles = "Admin")]
+    [HttpGet("deleted")]
+    public async Task<IActionResult> GetDeleted([FromQuery] int pageNumber = 1, [FromQuery] int pageSize = 20)
+    {
+        var result = await Mediator.Send(new GetDeletedDoctorsQuery(pageNumber, pageSize));
+        return result.ToHttpResult();
+    }
+
     [AllowAnonymous]
     [EnableRateLimiting("PublicReadPolicy")]
     [HttpGet("{doctorId:int}/working-hours")]
@@ -116,6 +126,15 @@ public class DoctorsController : ApiControllerBase
     public async Task<IActionResult> Delete(int id)
     {
         var result = await Mediator.Send(new DeleteDoctorCommand(id));
+        return result.ToHttpActionResult();
+    }
+
+    [Authorize(Roles = "Admin")]
+    [EnableRateLimiting("AuthenticatedWritePolicy")]
+    [HttpPost("{id:int}/restore")]
+    public async Task<IActionResult> Restore(int id)
+    {
+        var result = await Mediator.Send(new RestoreDoctorCommand(id));
         return result.ToHttpActionResult();
     }
 

@@ -31,7 +31,9 @@ public class LoginCommandHandler : IRequestHandler<LoginCommand, Result<AuthResu
         if (!succeeded || string.IsNullOrWhiteSpace(userId))
             return Result<AuthResultDto>.Failure(error ?? AppMessages.LoginFailed, ErrorType.Unauthorized);
 
-        var accessToken = _jwtTokenGenerator.GenerateToken(userId!, request.Email, roles ?? Array.Empty<string>());
+        var securityStamp = await _identityService.GetSecurityStampAsync(userId!);
+        var accessToken = _jwtTokenGenerator.GenerateToken(
+            userId!, request.Email, roles ?? Array.Empty<string>(), securityStamp);
         var refreshToken = _jwtTokenGenerator.GenerateRefreshToken();
 
         _context.RefreshTokens.Add(new Domain.Entities.RefreshToken

@@ -112,6 +112,23 @@ public static class DependencyInjection
                             context.Token = accessToken;
                         }
                         return Task.CompletedTask;
+                    },
+                    OnTokenValidated = async context =>
+                    {
+                        var userId = context.Principal?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+                        if (string.IsNullOrWhiteSpace(userId))
+                            return;
+
+                        var cache = context.HttpContext.RequestServices.GetRequiredService<ICacheService>();
+                        var cachedStamp = await cache.GetAsync<string>(
+                            CacheKeys.UserSecurityStamp(userId), context.HttpContext.RequestAborted);
+
+                        if (cachedStamp is not null)
+                        {
+                            var tokenStamp = context.Principal?.FindFirst("sstamp")?.Value;
+                            if (!string.Equals(cachedStamp, tokenStamp, StringComparison.Ordinal))
+                                context.Fail("Token has been revoked.");
+                        }
                     }
                 };
             });
@@ -132,8 +149,17 @@ public static class DependencyInjection
             services.AddSingleton<IRecurringJobManager>(_ => new NoopRecurringJobManager());
         }
 
-        services.Configure<EmailSettings>(configuration.GetSection("EmailSettings"));
-        services.Configure<SmsSettings>(configuration.GetSection("SmsSettings"));
+        services.AddOptions<EmailSettings>()
+            .Bind(configuration.GetSection("EmailSettings"))
+            .Validate(s => !s.Enabled || (!string.IsNullOrWhiteSpace(s.Host) && s.Port > 0 && !string.IsNullOrWhiteSpace(s.FromAddress)),
+                "EmailSettings:Host, Port (> 0), and FromAddress are required when EmailSettings:Enabled is true.")
+            .ValidateOnStart();
+
+        services.AddOptions<SmsSettings>()
+            .Bind(configuration.GetSection("SmsSettings"))
+            .Validate(s => !s.Enabled || Uri.TryCreate(s.WebhookUrl, UriKind.Absolute, out _),
+                "SmsSettings:WebhookUrl must be a valid absolute URI when SmsSettings:Enabled is true.")
+            .ValidateOnStart();
 
         services.AddScoped<IAppointmentCleanupService, AppointmentCleanupService>();
         services.AddScoped<IAppointmentReminderService, AppointmentReminderService>();

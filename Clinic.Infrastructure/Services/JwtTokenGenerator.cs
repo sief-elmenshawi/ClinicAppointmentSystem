@@ -17,13 +17,16 @@ public class JwtTokenGenerator : IJwtTokenGenerator
         _jwtSettings = jwtSettings.Value;
     }
 
-    public string GenerateToken(string userId, string email, IList<string> roles)
+    public string GenerateToken(string userId, string email, IList<string> roles, string? securityStamp = null)
     {
         var claims = new List<Claim>
         {
             new(ClaimTypes.NameIdentifier, userId),
             new(ClaimTypes.Email, email)
         };
+
+        if (!string.IsNullOrWhiteSpace(securityStamp))
+            claims.Add(new Claim("sstamp", securityStamp));
 
         claims.AddRange(roles.Select(role => new Claim(ClaimTypes.Role, role)));
 
@@ -39,6 +42,7 @@ public class JwtTokenGenerator : IJwtTokenGenerator
 
         return new JwtSecurityTokenHandler().WriteToken(token);
     }
+
     public string GenerateRefreshToken()
     {
         var randomBytes = new byte[64];

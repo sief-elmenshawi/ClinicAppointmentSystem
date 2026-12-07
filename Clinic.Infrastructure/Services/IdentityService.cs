@@ -4,18 +4,28 @@ using Clinic.Infrastructure.Identity;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
 
 namespace Clinic.Infrastructure.Services;
 
 public class IdentityService : IIdentityService
 {
     private readonly UserManager<ApplicationUser> _userManager;
+    private readonly ICacheService _cache;
     private readonly bool _requireConfirmedEmail;
+    private readonly TimeSpan _stampCacheTtl;
 
-    public IdentityService(UserManager<ApplicationUser> userManager, IConfiguration configuration)
+    public IdentityService(
+        UserManager<ApplicationUser> userManager,
+        IConfiguration configuration,
+        ICacheService cache,
+        IOptions<JwtSettings> jwtSettings)
     {
         _userManager = userManager;
+        _cache = cache;
         _requireConfirmedEmail = configuration.GetValue<bool>("AuthSettings:RequireConfirmedEmail");
+        var minutes = Math.Max(jwtSettings.Value.ExpiryMinutes, 15);
+        _stampCacheTtl = TimeSpan.FromMinutes(minutes + 5);
     }
 
     public async Task<(bool Succeeded, string? UserId, string? Error)> CreateUserAsync(
@@ -104,6 +114,12 @@ public class IdentityService : IIdentityService
         return user is null ? new List<string>() : await _userManager.GetRolesAsync(user);
     }
 
+    public async Task<string?> GetSecurityStampAsync(string userId)
+    {
+        var user = await _userManager.FindByIdAsync(userId);
+        return user is null ? null : await _userManager.GetSecurityStampAsync(user);
+    }
+
     public async Task DeleteUserAsync(string userId)
     {
         var user = await _userManager.FindByIdAsync(userId);
@@ -132,7 +148,18 @@ public class IdentityService : IIdentityService
             throw new InvalidOperationException($"Failed to deactivate identity user '{userId}': {errors}");
         }
 
-        await _userManager.UpdateSecurityStampAsync(user);
+        await RotateAndPublishSecurityStampAsync(user);
+    }
+
+    public async Task ReactivateUserAsync(string userId)
+    {
+        var user = await _userManager.FindByIdAsync(userId);
+        if (user is null)
+            return;
+
+        await _userManager.SetLockoutEndDateAsync(user, null);
+        await _userManager.ResetAccessFailedCountAsync(user);
+        await RotateAndPublishSecurityStampAsync(user);
     }
 
     public async Task<(bool Succeeded, string? Error)> ChangePasswordAsync(
@@ -149,7 +176,7 @@ public class IdentityService : IIdentityService
             return (false, errors);
         }
 
-        await _userManager.UpdateSecurityStampAsync(user);
+        await RotateAndPublishSecurityStampAsync(user);
         return (true, null);
     }
 
@@ -188,7 +215,17 @@ public class IdentityService : IIdentityService
         if (!result.Succeeded)
             return (false, string.Join(", ", result.Errors.Select(e => e.Description)));
 
-        await _userManager.UpdateSecurityStampAsync(user);
+        await RotateAndPublishSecurityStampAsync(user);
         return (true, null);
+    }
+
+    private async Task RotateAndPublishSecurityStampAsync(ApplicationUser user)
+    {
+        await _userManager.UpdateSecurityStampAsync(user);
+        var updatedStamp = await _userManager.GetSecurityStampAsync(user);
+        if (!string.IsNullOrWhiteSpace(updatedStamp))
+        {
+            await _cache.SetAsync(CacheKeys.UserSecurityStamp(user.Id), updatedStamp, _stampCacheTtl);
+        }
     }
 }

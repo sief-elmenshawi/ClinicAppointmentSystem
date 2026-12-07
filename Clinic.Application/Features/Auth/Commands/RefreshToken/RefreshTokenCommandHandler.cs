@@ -83,7 +83,8 @@ public class RefreshTokenCommandHandler : IRequestHandler<RefreshTokenCommand, R
         }
 
         var roles = await _identityService.GetRolesByUserIdAsync(storedToken.UserId);
-        var newAccessToken = _jwtTokenGenerator.GenerateToken(storedToken.UserId, email, roles);
+        var securityStamp = await _identityService.GetSecurityStampAsync(storedToken.UserId);
+        var newAccessToken = _jwtTokenGenerator.GenerateToken(storedToken.UserId, email, roles, securityStamp);
         var newRefreshToken = _jwtTokenGenerator.GenerateRefreshToken();
 
         _context.RefreshTokens.Add(new Domain.Entities.RefreshToken

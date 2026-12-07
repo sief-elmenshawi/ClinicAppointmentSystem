@@ -248,8 +248,63 @@ public class ApiIntegrationTests : IClassFixture<ClinicApiFactory>
         var refreshAfterChange = await client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = oldRefreshToken });
         Assert.Equal(HttpStatusCode.Unauthorized, refreshAfterChange.StatusCode);
 
+        // Existing access token issued before password change is immediately rejected via SecurityStamp check.
+        using var oldTokenReq = new HttpRequestMessage(HttpMethod.Get, "/api/patients/me");
+        oldTokenReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var oldTokenRes = await client.SendAsync(oldTokenReq);
+        Assert.Equal(HttpStatusCode.Unauthorized, oldTokenRes.StatusCode);
+
         var relogin = await client.PostAsJsonAsync("/api/auth/login", new { email, password = "NewP@ssw0rd2" });
         Assert.Equal(HttpStatusCode.OK, relogin.StatusCode);
+        var newAccessToken = (await ReadJson(relogin)).GetProperty("accessToken").GetString()!;
+
+        using var newTokenReq = new HttpRequestMessage(HttpMethod.Get, "/api/patients/me");
+        newTokenReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", newAccessToken);
+        var newTokenRes = await client.SendAsync(newTokenReq);
+        Assert.Equal(HttpStatusCode.OK, newTokenRes.StatusCode);
+    }
+
+    [Fact]
+    public async Task DeleteDoctor_RevokesAccessToken_And_RestoreDoctor_ReactivatesAccount()
+    {
+        var client = _factory.CreateClient();
+        var adminToken = await LoginAndGetTokenAsync(client, "admin@test.local", "P@ssw0rd!");
+
+        var docEmail = $"docrestore{Guid.NewGuid():N}@test.com";
+        var doctorId = await SeedDoctorWithCredentialsAsync(_factory, docEmail, "P@ssw0rd1");
+        var docToken = await LoginAndGetTokenAsync(client, docEmail, "P@ssw0rd1");
+
+        // Active doctor can access /me.
+        using var meReq1 = new HttpRequestMessage(HttpMethod.Get, "/api/doctors/me");
+        meReq1.Headers.Authorization = new AuthenticationHeaderValue("Bearer", docToken);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(meReq1)).StatusCode);
+
+        // Admin deletes doctor -> old token immediately rejected with 401.
+        using var delReq = new HttpRequestMessage(HttpMethod.Delete, $"/api/doctors/{doctorId}");
+        delReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(delReq)).StatusCode);
+
+        using var meReqAfterDelete = new HttpRequestMessage(HttpMethod.Get, "/api/doctors/me");
+        meReqAfterDelete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", docToken);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(meReqAfterDelete)).StatusCode);
+
+        // Deleted doctor appears in /api/doctors/deleted.
+        using var deletedListReq = new HttpRequestMessage(HttpMethod.Get, "/api/doctors/deleted");
+        deletedListReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var deletedListRes = await client.SendAsync(deletedListReq);
+        Assert.Equal(HttpStatusCode.OK, deletedListRes.StatusCode);
+        var deletedJson = await ReadJson(deletedListRes);
+        Assert.Contains(doctorId, deletedJson.GetProperty("items").EnumerateArray().Select(x => x.GetProperty("id").GetInt32()));
+
+        // Admin restores doctor -> doctor can log in again.
+        using var restoreReq = new HttpRequestMessage(HttpMethod.Post, $"/api/doctors/{doctorId}/restore");
+        restoreReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(restoreReq)).StatusCode);
+
+        var reloginDocToken = await LoginAndGetTokenAsync(client, docEmail, "P@ssw0rd1");
+        using var meReqAfterRestore = new HttpRequestMessage(HttpMethod.Get, "/api/doctors/me");
+        meReqAfterRestore.Headers.Authorization = new AuthenticationHeaderValue("Bearer", reloginDocToken);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(meReqAfterRestore)).StatusCode);
     }
 
     [Fact]
@@ -349,7 +404,10 @@ public class ApiIntegrationTests : IClassFixture<ClinicApiFactory>
         return (email, p.Id, token);
     }
 
-    private static async Task<int> SeedDoctorWithSlotAsync(ClinicApiFactory factory)
+    private static Task<int> SeedDoctorWithSlotAsync(ClinicApiFactory factory)
+        => SeedDoctorWithCredentialsAsync(factory, $"doc{Guid.NewGuid():N}@test.com", "P@ssw0rd1");
+
+    private static async Task<int> SeedDoctorWithCredentialsAsync(ClinicApiFactory factory, string email, string password)
     {
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -365,9 +423,8 @@ public class ApiIntegrationTests : IClassFixture<ClinicApiFactory>
         db.Specializations.Add(spec);
         await db.SaveChangesAsync();
 
-        var email = $"doc{Guid.NewGuid():N}@test.com";
         var user = new ApplicationUser { UserName = email, Email = email, EmailConfirmed = true };
-        var created = await userManager.CreateAsync(user, "P@ssw0rd1");
+        var created = await userManager.CreateAsync(user, password);
         Assert.True(created.Succeeded);
         await userManager.AddToRoleAsync(user, "Doctor");
 

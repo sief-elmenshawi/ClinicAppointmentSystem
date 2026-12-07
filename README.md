@@ -44,14 +44,14 @@ Feature areas: `Admin`, `Appointments`, `Auth`, `Clinics`, `Doctors`, `Notificat
 - **Full Appointment State Machine** — Create, view (`GET /api/appointments/{id}` + filtered/paged admin, doctor, and patient lists), reschedule (with reconfirmation outbox notification), cancel, confirm, complete (requires `Confirmed`), mark no-show, and rate after completion.
 - **Doctor Scheduling Model** — Weekly working hours (`00:00`–`24:00` validated), configurable slot durations (`10`–`120` min), unavailability dates, cached available-slot calculation, and per-day clinic availability (`GET /api/clinics/day`).
 - **Transactional Outbox & Real-time Notifications** — Booking, confirmation, cancellation, rescheduling, 24-hour reminders, email verification, and password resets enqueue `OutboxMessages` processed safely with `WITH (UPDLOCK, READPAST)` batch prefetching, independent SMS retry (`SendDoctorSms`), SignalR push (`/hubs/notifications`), SMTP email, and HTTP/webhook SMS.
-- **Doctor & Patient Profiles + Soft Delete** — Profile endpoints (`GET/PUT /api/doctors/me`, `GET/PUT /api/patients/me`, `PUT /api/doctors/{id}`). Deleting a doctor soft-deletes the profile, cancels upcoming appointments with patient notifications, revokes refresh tokens, and locks out the Identity user.
+- **Doctor & Patient Profiles + Soft Delete** — Profile endpoints (`GET/PUT /api/doctors/me`, `GET/PUT /api/patients/me`, `PUT /api/doctors/{id}`). Deleting a doctor soft-deletes the profile, cancels upcoming appointments with patient notifications, revokes refresh tokens, and locks out the Identity user; Admins can inspect and restore soft-deleted doctors (`GET /api/doctors/deleted`, `POST /api/doctors/{id}/restore`).
 - **Admin Dashboard, Audit Logs & Dead-Letter Recovery** — Daily overview (`GET /api/AdminDashboard`), filterable audit trail (`GET /api/AdminDashboard/audit-logs`), and outbox dead-letter inspection/retry (`GET /api/AdminDashboard/outbox-dead-letters`, `POST /api/AdminDashboard/outbox/{id}/retry`).
 - **Background Jobs (Hangfire)** — Hourly stale-pending cancellation (with cache invalidation + cancellation outbox), 15-minute upcoming appointment reminders, daily expired refresh-token cleanup, and 1-minute outbox processing.
 
 ## Security & Reliability Hardening
 
 - **No committed production secrets** — `appsettings.json` contains a placeholder; startup fails fast unless a 32+ char `JwtSettings__Secret` is provided, and committed `DevOnly` secrets are rejected outside `Development`.
-- **Hashed, rotating refresh tokens with reuse detection** — Stored as SHA-256 hashes; replaying a revoked token revokes all active tokens for that user. Changing or resetting a password immediately revokes active refresh tokens.
+- **Hashed, rotating refresh tokens & immediate JWT revocation** — Refresh tokens are stored as SHA-256 hashes; replaying a revoked token revokes all active tokens for that user. Changing/resetting a password or deactivating a doctor rotates the Identity `SecurityStamp` (published to Redis/cache) and revokes refresh tokens, causing existing JWT access tokens to be rejected immediately via `OnTokenValidated`.
 - **Anti-IDOR ownership checks** — Patients and doctors can only read/mutate their own appointments and profiles (`403 Forbidden` otherwise, with `Admin` bypass where appropriate).
 - **Safe Audit Logging** — `AuditLoggingBehavior` records both `Result.Failure` and exception failures accurately (`IsSuccessful`), clears poisoned tracked entities before saving, truncates oversized payloads (`4000` chars), and recursively redacts sensitive keys (`password`, `token`, `secret`, `medicalhistory`, `notes`, `comment`, `email`, `phonenumber`).
 - **Structured Errors (`ProblemDetails`)** — `ValidationBehavior` + `ExceptionHandlingMiddleware` emit RFC 9110 `ProblemDetails` with per-field `errors` dictionaries without leaking stack traces.
@@ -63,7 +63,7 @@ Feature areas: `Admin`, `Appointments`, `Auth`, `Clinics`, `Doctors`, `Notificat
 |------|---------------|
 | **Auth** | `POST /api/auth/register`, `login`, `refresh`, `logout`, `confirm-email`, `forgot-password`, `reset-password`, `change-password` |
 | **Appointments** | `GET /api/appointments`, `GET /{id}`, `GET doctor/{doctorId}`, `GET patient/{patientId}`, `POST /api/appointments`, `PUT /{id}/confirm`, `reschedule`, `complete`, `no-show`, `DELETE /{id}/cancel`, `POST /{id}/rate` |
-| **Doctors** | `GET /api/doctors`, `POST /api/doctors`, `PUT /{id}`, `DELETE /{id}`, `GET/PUT /api/doctors/me`, `GET/POST/DELETE /{doctorId}/working-hours`, `GET/POST/DELETE /{doctorId}/unavailability`, `GET /{doctorId}/available-slots`, `GET /{doctorId}/ratings`, `GET /by-specialization/{specializationId}` |
+| **Doctors** | `GET /api/doctors`, `GET /deleted`, `POST /api/doctors`, `PUT /{id}`, `DELETE /{id}`, `POST /{id}/restore`, `GET/PUT /api/doctors/me`, `GET/POST/DELETE /{doctorId}/working-hours`, `GET/POST/DELETE /{doctorId}/unavailability`, `GET /{doctorId}/available-slots`, `GET /{doctorId}/ratings`, `GET /by-specialization/{specializationId}` |
 | **Patients** | `POST /api/patients`, `GET/PUT /api/patients/me` |
 | **Clinics & Specializations** | `GET/POST /api/clinics`, `PUT/DELETE /api/clinics/{id}`, `GET /api/clinics/day`, `GET/POST /api/specializations`, `PUT/DELETE /api/specializations/{id}` |
 | **Notifications & Hub** | `GET /api/notifications`, `PUT /api/notifications/read-all`, SignalR Hub `/hubs/notifications` |
@@ -104,7 +104,7 @@ docker compose up --build -d
 | `ConnectionStrings__DefaultConnection` | Local SQL Server | SQL Server connection string |
 | `ConnectionStrings__Redis` | (unset) | Redis connection string (falls back to distributed in-memory cache if unset) |
 | `JwtSettings__Secret` | (required) | 32+ char signing key (**Production fails fast if missing or placeholder**) |
-| `JwtSettings__ExpiryMinutes` | `60` | JWT access token lifetime in minutes |
+| `JwtSettings__ExpiryMinutes` | `15` (prod) / `60` (dev) | JWT access token lifetime in minutes |
 | `AuthSettings__RequireConfirmedEmail` | `false` | Require confirmed email before login |
 | `Cors__AllowedOrigins__0` | `http://localhost:5173` | Allowed frontend origin(s) (`AllowedOrigins__0`, `AllowedOrigins__1`, ...) |
 | `Clinic__TimeZoneId` | Local server timezone | Explicit clinic timezone (e.g. `Africa/Cairo`) for slots & cleanup |
@@ -124,7 +124,7 @@ docker compose up --build -d
 dotnet test Clinic.APISolution.slnx
 ```
 
-The test suite includes **45 tests** across:
+The test suite includes **47 tests** across:
 - **Unit & Handler Tests** — `CreateAppointmentCommandHandlerTests`, `CreateSpecializationCommandHandlerTests`, `ComprehensiveHandlerTests`, `DeepAuditRegressionTests`.
 - **HTTP Integration Tests** — `ApiIntegrationTests` via `WebApplicationFactory<Program>` (auth, refresh rotation + reuse detection, RBAC, localization, validation `ProblemDetails`, clinics/specializations, working hours, audit logs).
 - **Relational DB Tests** — `RelationalDbTests` (SQLite in-memory enforcing filtered unique indexes, foreign keys, and relational `ExecuteUpdate`/`ExecuteDelete` SQL paths) and `LocalDbE2ETests` (SQL Server LocalDB migrations, `SqlException` `2601`/`2627`, and `WITH (UPDLOCK, READPAST)` outbox locking when LocalDB is available).

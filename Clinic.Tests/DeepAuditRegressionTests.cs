@@ -12,11 +12,15 @@ using Clinic.Application.Interfaces;
 using Clinic.Application.Tests;
 using Clinic.Domain.Entities;
 using Clinic.Domain.Enums;
+using Clinic.Infrastructure;
 using Clinic.Infrastructure.Persistence;
 using Clinic.Infrastructure.Services;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Moq;
 using Xunit;
 
@@ -264,5 +268,35 @@ public class DeepAuditRegressionTests
 
         var log = await context.AuditLogs.SingleAsync();
         log.RequestData!.Length.Should().BeLessThanOrEqualTo(4000);
+    }
+
+    [Fact]
+    public void OptionsValidation_RejectsInvalidEnabledEmailOrSmsConfiguration()
+    {
+        var services = new ServiceCollection();
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["UseInMemoryDatabase"] = "true",
+                ["DisableHangfire"] = "true",
+                ["JwtSettings:Secret"] = "THIS_IS_A_TEST_SECRET_KEY_1234567890_ABCD",
+                ["JwtSettings:Issuer"] = "ClinicAPI",
+                ["JwtSettings:Audience"] = "ClinicAPIUsers",
+                ["JwtSettings:ExpiryMinutes"] = "15",
+                ["EmailSettings:Enabled"] = "true",
+                ["EmailSettings:Host"] = "",
+                ["SmsSettings:Enabled"] = "true",
+                ["SmsSettings:WebhookUrl"] = "not-a-valid-url"
+            })
+            .Build();
+
+        services.AddInfrastructureServices(config);
+        using var provider = services.BuildServiceProvider();
+
+        var emailAct = () => _ = provider.GetRequiredService<IOptions<EmailSettings>>().Value;
+        emailAct.Should().Throw<OptionsValidationException>();
+
+        var smsAct = () => _ = provider.GetRequiredService<IOptions<SmsSettings>>().Value;
+        smsAct.Should().Throw<OptionsValidationException>();
     }
 }
