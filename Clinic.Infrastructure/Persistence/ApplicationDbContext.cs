@@ -37,6 +37,8 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>, IApplica
         builder.Entity<DoctorWorkingHour>().HasQueryFilter(w => !w.Doctor.IsDeleted);
         builder.Entity<DoctorRating>().HasQueryFilter(r => !r.Doctor.IsDeleted && !r.Patient.IsDeleted);
         builder.Entity<DoctorUnavailability>().HasQueryFilter(u => !u.Doctor.IsDeleted);
-        builder.Entity<Notification>().HasQueryFilter(n => !n.Doctor.IsDeleted);
+        builder.Entity<Notification>().HasQueryFilter(n =>
+            (n.Doctor == null || !n.Doctor.IsDeleted)
+            && (n.Patient == null || !n.Patient.IsDeleted));
     }
 }

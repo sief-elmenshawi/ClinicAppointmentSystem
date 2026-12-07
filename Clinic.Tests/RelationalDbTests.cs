@@ -2,6 +2,7 @@ using System.Text.Json;
 using Clinic.Application.Common;
 using Clinic.Application.Features.Clinics.Commands.DeleteClinic;
 using Clinic.Application.Features.Notifications.Commands.MarkNotificationsRead;
+using Clinic.Application.Features.Notifications.Queries.GetMyNotifications;
 using Clinic.Application.Features.Specializations.Commands.CreateSpecialization;
 using Clinic.Application.Features.Specializations.Commands.DeleteSpecialization;
 using Clinic.Application.Interfaces;
@@ -132,7 +133,9 @@ public class RelationalDbTests
         await db.SaveChangesAsync();
 
         var cache = new Mock<ICacheService>();
-        var apptCleanup = new AppointmentCleanupService(db, clock.Object, cache.Object, NullLogger<AppointmentCleanupService>.Instance);
+        var identity = new Mock<IIdentityService>();
+        identity.Setup(i => i.GetUserEmailAsync("pat-ent")).ReturnsAsync("ent@test.com");
+        var apptCleanup = new AppointmentCleanupService(db, identity.Object, clock.Object, cache.Object, NullLogger<AppointmentCleanupService>.Instance);
         await apptCleanup.CancelStalePendingAppointmentsAsync();
 
         var appts = await db.Appointments.AsNoTracking().OrderBy(a => a.AppointmentDateTime).ToListAsync();
@@ -195,5 +198,64 @@ public class RelationalDbTests
         (await db.OutboxMessages.FirstAsync(m => m.Id == smsRetry.Id)).ProcessedOnUtc.Should().NotBeNull();
         (await db.Notifications.CountAsync()).Should().Be(1);
         email.Verify(e => e.SendAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AppointmentReminderService_SendsReminderOnceWithin24Hours_AndDeliversPatientNotification()
+    {
+        var (conn, db) = await CreateSqliteDbAsync();
+        await using var _ = conn;
+        await using var __ = db;
+
+        var now = new DateTime(2026, 12, 10, 10, 0, 0);
+        var clock = new Mock<IClinicClock>();
+        clock.Setup(c => c.Now).Returns(now);
+        clock.Setup(c => c.UtcNow).Returns(now);
+
+        var dept = new Department { Name = "Neuro" };
+        var spec = new Specialization { Name = "Neuro Spec", Department = dept };
+        var doc = new Doctor { FullName = "Dr Neuro", ApplicationUserId = "doc-n", Specialization = spec };
+        var pat = new Patient { FullName = "Pat Neuro", ApplicationUserId = "pat-n" };
+        db.AddRange(dept, spec, doc, pat);
+        await db.SaveChangesAsync();
+
+        db.Appointments.AddRange(
+            new Appointment { DoctorId = doc.Id, PatientId = pat.Id, AppointmentDateTime = now.AddHours(6), Status = AppointmentStatus.Confirmed },
+            new Appointment { DoctorId = doc.Id, PatientId = pat.Id, AppointmentDateTime = now.AddHours(30), Status = AppointmentStatus.Confirmed },
+            new Appointment { DoctorId = doc.Id, PatientId = pat.Id, AppointmentDateTime = now.AddHours(4), Status = AppointmentStatus.Pending }
+        );
+        await db.SaveChangesAsync();
+
+        var identity = new Mock<IIdentityService>();
+        identity.Setup(i => i.GetUserEmailAsync("pat-n")).ReturnsAsync("patn@test.com");
+
+        var reminderSvc = new AppointmentReminderService(db, identity.Object, clock.Object, NullLogger<AppointmentReminderService>.Instance);
+        await reminderSvc.SendUpcomingAppointmentRemindersAsync();
+
+        // Only the confirmed appointment within 24h gets queued.
+        (await db.OutboxMessages.CountAsync(m => m.Type == OutboxMessageTypes.AppointmentReminder)).Should().Be(1);
+
+        // Second run is idempotent because ReminderSentAtUtc was set.
+        await reminderSvc.SendUpcomingAppointmentRemindersAsync();
+        (await db.OutboxMessages.CountAsync(m => m.Type == OutboxMessageTypes.AppointmentReminder)).Should().Be(1);
+
+        // OutboxProcessor delivers patient in-app notification + email.
+        var email = new Mock<IEmailService>();
+        var processor = new OutboxProcessor(db, email.Object, Mock.Of<ISmsSender>(), clock.Object, NullLogger<OutboxProcessor>.Instance);
+        await processor.ProcessPendingAsync();
+
+        var patUser = new Mock<ICurrentUserService>();
+        patUser.Setup(u => u.UserId).Returns("pat-n");
+        patUser.Setup(u => u.IsInRole("Patient")).Returns(true);
+
+        var getNotifs = new GetMyNotificationsQueryHandler(db, patUser.Object);
+        var notifsRes = await getNotifs.Handle(new GetMyNotificationsQuery(), CancellationToken.None);
+        notifsRes.IsSuccess.Should().BeTrue();
+        notifsRes.Value!.UnreadCount.Should().Be(1);
+        notifsRes.Value.Items.Should().ContainSingle(n => n.Type == "Reminder");
+
+        var markRead = new MarkNotificationsReadCommandHandler(db, patUser.Object, clock.Object);
+        (await markRead.Handle(new MarkNotificationsReadCommand(), CancellationToken.None)).IsSuccess.Should().BeTrue();
+        (await getNotifs.Handle(new GetMyNotificationsQuery(), CancellationToken.None)).Value!.UnreadCount.Should().Be(0);
     }
 }

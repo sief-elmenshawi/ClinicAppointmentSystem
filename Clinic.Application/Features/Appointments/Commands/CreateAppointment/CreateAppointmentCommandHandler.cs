@@ -109,6 +109,7 @@ public class CreateAppointmentCommandHandler : IRequestHandler<CreateAppointment
 
         var appointmentDate = DateOnly.FromDateTime(request.AppointmentDateTime);
         await _cache.RemoveAsync(CacheKeys.AvailableSlots(request.DoctorId, appointmentDate), cancellationToken);
+        ClinicMetrics.AppointmentsBooked.Add(1);
         return Result<int>.Success(appointment.Id);
     }
 }

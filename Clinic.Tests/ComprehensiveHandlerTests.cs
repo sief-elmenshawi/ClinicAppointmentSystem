@@ -148,10 +148,42 @@ public class ComprehensiveHandlerTests
         completeResult.IsSuccess.Should().BeFalse();
         completeResult.ErrorType.Should().Be(ErrorType.Conflict);
 
-        var cancelHandler = new CancelAppointmentCommandHandler(context, docUser.Object, Mock.Of<ICacheService>());
+        var cancelHandler = new CancelAppointmentCommandHandler(context, docUser.Object, Mock.Of<IIdentityService>(), Mock.Of<ICacheService>());
         var cancelResult = await cancelHandler.Handle(new CancelAppointmentCommand(1), CancellationToken.None);
         cancelResult.IsSuccess.Should().BeFalse();
         cancelResult.ErrorType.Should().Be(ErrorType.Conflict);
+    }
+
+    [Fact]
+    public async Task CancelAppointment_Pending_EnqueuesCancellationOutbox()
+    {
+        await using var context = CreateContext();
+        var doctor = new Doctor { Id = 1, FullName = "Dr", ApplicationUserId = "doc-1", SpecializationId = 1 };
+        var patient = new Patient { Id = 1, FullName = "Pat", ApplicationUserId = "pat-1" };
+        var appt = new Appointment
+        {
+            Id = 1,
+            DoctorId = 1,
+            PatientId = 1,
+            AppointmentDateTime = NextSaturdayAt(10),
+            Status = AppointmentStatus.Pending
+        };
+        context.Doctors.Add(doctor);
+        context.Patients.Add(patient);
+        context.Appointments.Add(appt);
+        await context.SaveChangesAsync();
+
+        var patUser = new Mock<ICurrentUserService>();
+        patUser.Setup(u => u.UserId).Returns("pat-1");
+        var identity = new Mock<IIdentityService>();
+        identity.Setup(i => i.GetUserEmailAsync("pat-1")).ReturnsAsync("pat@test.com");
+
+        var cancelHandler = new CancelAppointmentCommandHandler(context, patUser.Object, identity.Object, Mock.Of<ICacheService>());
+        var result = await cancelHandler.Handle(new CancelAppointmentCommand(1), CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        appt.Status.Should().Be(AppointmentStatus.Cancelled);
+        context.OutboxMessages.Should().ContainSingle(m => m.Type == OutboxMessageTypes.AppointmentCancelled);
     }
 
     [Fact]

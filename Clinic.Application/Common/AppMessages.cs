@@ -84,6 +84,7 @@ public static class AppMessages
     public static string SpecializationHasDoctors => IsAr ? "لا يمكن حذف تخصص مرتبط بأطباء." : "Cannot delete a specialization that has doctors.";
     public static string WorkingHourNotFound => IsAr ? "فترة العمل غير موجودة." : "Working hour not found.";
     public static string UnavailabilityNotFound => IsAr ? "سجل الإجازة غير موجود." : "Unavailability record not found.";
+    public static string EmailNotConfirmed => IsAr ? "يرجى تأكيد بريدك الإلكتروني قبل تسجيل الدخول." : "Please confirm your email address before logging in.";
     public static string PasswordComplexity => IsAr
         ? "كلمة المرور يجب أن تحتوي على 6 أحرف على الأقل وتتضمن حرفًا كبيرًا وحرفًا صغيرًا ورقمًا."
         : "Password must be at least 6 characters and contain uppercase, lowercase, and a digit.";

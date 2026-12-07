@@ -268,6 +268,31 @@ public class ApiIntegrationTests : IClassFixture<ClinicApiFactory>
         deadLetterReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
         var deadLetterRes = await client.SendAsync(deadLetterReq);
         Assert.Equal(HttpStatusCode.OK, deadLetterRes.StatusCode);
+
+        using var auditReq = new HttpRequestMessage(HttpMethod.Get, "/api/AdminDashboard/audit-logs?pageNumber=1&pageSize=10");
+        auditReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var auditRes = await client.SendAsync(auditReq);
+        Assert.Equal(HttpStatusCode.OK, auditRes.StatusCode);
+    }
+
+    [Fact]
+    public async Task ForgotPassword_And_ConfirmEmail_Endpoints_Work()
+    {
+        var client = _factory.CreateClient();
+        var (email, _, token) = await CreatePatientAndLoginAsync(_factory, client);
+
+        var forgotRes = await client.PostAsJsonAsync("/api/auth/forgot-password", new { email });
+        Assert.Equal(HttpStatusCode.OK, forgotRes.StatusCode);
+
+        // Non-existent email also returns OK to prevent user enumeration.
+        var forgotMissingRes = await client.PostAsJsonAsync("/api/auth/forgot-password", new { email = "nobody@test.com" });
+        Assert.Equal(HttpStatusCode.OK, forgotMissingRes.StatusCode);
+
+        // Patient can access notifications endpoint.
+        using var patNotifsReq = new HttpRequestMessage(HttpMethod.Get, "/api/notifications");
+        patNotifsReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var patNotifsRes = await client.SendAsync(patNotifsReq);
+        Assert.Equal(HttpStatusCode.OK, patNotifsRes.StatusCode);
     }
 
     private static async Task<JsonElement> ReadJson(HttpResponseMessage response)

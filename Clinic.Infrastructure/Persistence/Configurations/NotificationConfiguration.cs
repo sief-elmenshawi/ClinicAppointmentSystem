@@ -20,7 +20,14 @@ public class NotificationConfiguration : IEntityTypeConfiguration<Notification>
             .HasForeignKey(n => n.DoctorId)
             .OnDelete(DeleteBehavior.Cascade);
 
+        builder.HasOne(n => n.Patient)
+            .WithMany()
+            .HasForeignKey(n => n.PatientId)
+            .OnDelete(DeleteBehavior.NoAction);
+
         builder.HasIndex(n => new { n.DoctorId, n.IsRead });
         builder.HasIndex(n => new { n.DoctorId, n.CreatedAt });
+        builder.HasIndex(n => new { n.PatientId, n.IsRead });
+        builder.HasIndex(n => new { n.PatientId, n.CreatedAt });
     }
 }

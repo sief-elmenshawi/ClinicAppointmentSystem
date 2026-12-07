@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.RateLimiting;
 
 namespace Clinic.API.Controllers;
 
-[Authorize(Roles = "Doctor")]
+[Authorize(Roles = "Doctor,Patient")]
 public class NotificationsController : ApiControllerBase
 {
     public NotificationsController(IMediator mediator) : base(mediator) { }

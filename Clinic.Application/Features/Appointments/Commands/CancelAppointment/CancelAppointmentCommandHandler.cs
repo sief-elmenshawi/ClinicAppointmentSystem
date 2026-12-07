@@ -1,5 +1,7 @@
-﻿using Clinic.Application.Common;
+﻿using System.Text.Json;
+using Clinic.Application.Common;
 using Clinic.Application.Interfaces;
+using Clinic.Domain.Entities;
 using Clinic.Domain.Enums;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -10,13 +12,18 @@ public class CancelAppointmentCommandHandler : IRequestHandler<CancelAppointment
 {
     private readonly IApplicationDbContext _context;
     private readonly ICurrentUserService _currentUserService;
+    private readonly IIdentityService _identityService;
     private readonly ICacheService _cache;
 
     public CancelAppointmentCommandHandler(
-        IApplicationDbContext context, ICurrentUserService currentUserService, ICacheService cache)
+        IApplicationDbContext context,
+        ICurrentUserService currentUserService,
+        IIdentityService identityService,
+        ICacheService cache)
     {
         _context = context;
         _currentUserService = currentUserService;
+        _identityService = identityService;
         _cache = cache;
     }
 
@@ -48,6 +55,22 @@ public class CancelAppointmentCommandHandler : IRequestHandler<CancelAppointment
             return Result<bool>.Failure(AppMessages.CannotCancelNoShowAppointment, ErrorType.Conflict);
 
         appointment.Status = AppointmentStatus.Cancelled;
+
+        var patientEmail = await _identityService.GetUserEmailAsync(appointment.Patient.ApplicationUserId);
+        _context.OutboxMessages.Add(new OutboxMessage
+        {
+            Type = OutboxMessageTypes.AppointmentCancelled,
+            Payload = JsonSerializer.Serialize(new AppointmentCancelledOutbox(
+                appointment.Id,
+                appointment.DoctorId,
+                appointment.PatientId,
+                appointment.Doctor.FullName,
+                appointment.Patient.FullName,
+                patientEmail,
+                appointment.AppointmentDateTime,
+                isAdmin ? "Cancelled by clinic admin" : "Cancelled"))
+        });
+
         try
         {
             await _context.SaveChangesAsync(cancellationToken);
@@ -58,6 +81,7 @@ public class CancelAppointmentCommandHandler : IRequestHandler<CancelAppointment
         }
 
         await _cache.RemoveAsync(CacheKeys.AvailableSlots(appointment.DoctorId, DateOnly.FromDateTime(appointment.AppointmentDateTime)), cancellationToken);
+        ClinicMetrics.AppointmentsCancelled.Add(1);
         return Result<bool>.Success(true);
     }
 }

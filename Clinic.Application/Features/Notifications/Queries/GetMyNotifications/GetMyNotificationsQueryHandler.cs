@@ -25,25 +25,44 @@ public class GetMyNotificationsQueryHandler
         if (string.IsNullOrEmpty(currentUserId))
             return Result<NotificationsResultDto>.Failure(AppMessages.Unauthorized, ErrorType.Forbidden);
 
-        var doctor = await _context.Doctors
-            .AsNoTracking()
-            .FirstOrDefaultAsync(d => d.ApplicationUserId == currentUserId, cancellationToken);
+        IQueryable<Domain.Entities.Notification>? query = null;
 
-        if (doctor is null)
-            return Result<NotificationsResultDto>.Failure(AppMessages.DoctorProfileNotFound, ErrorType.NotFound);
+        if (_currentUserService.IsInRole("Doctor") || !_currentUserService.IsInRole("Patient"))
+        {
+            var doctor = await _context.Doctors
+                .AsNoTracking()
+                .FirstOrDefaultAsync(d => d.ApplicationUserId == currentUserId, cancellationToken);
 
-        var items = await _context.Notifications
-            .AsNoTracking()
-            .Where(n => n.DoctorId == doctor.Id)
+            if (doctor is not null)
+                query = _context.Notifications.AsNoTracking().Where(n => n.DoctorId == doctor.Id);
+        }
+
+        if (query is null)
+        {
+            var patient = await _context.Patients
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.ApplicationUserId == currentUserId, cancellationToken);
+
+            if (patient is not null)
+                query = _context.Notifications.AsNoTracking().Where(n => n.PatientId == patient.Id);
+        }
+
+        if (query is null)
+        {
+            var message = _currentUserService.IsInRole("Patient")
+                ? AppMessages.NoPatientProfileLinked
+                : AppMessages.DoctorProfileNotFound;
+            return Result<NotificationsResultDto>.Failure(message, ErrorType.NotFound);
+        }
+
+        var items = await query
             .OrderByDescending(n => n.CreatedAt)
             .Take(50)
             .Select(n => new NotificationDto(
                 n.Id, n.Type, n.Message, n.AppointmentId, n.IsRead, n.CreatedAt))
             .ToListAsync(cancellationToken);
 
-        var unreadCount = await _context.Notifications
-            .AsNoTracking()
-            .CountAsync(n => n.DoctorId == doctor.Id && !n.IsRead, cancellationToken);
+        var unreadCount = await query.CountAsync(n => !n.IsRead, cancellationToken);
 
         return Result<NotificationsResultDto>.Success(new NotificationsResultDto(unreadCount, items));
     }

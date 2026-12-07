@@ -4,6 +4,8 @@ using System.Security.Claims;
 using System.Threading.RateLimiting;
 using Asp.Versioning;
 using Clinic.API;
+using Clinic.API.Hubs;
+using Clinic.API.Services;
 using Clinic.Application;
 using Clinic.Application.Interfaces;
 using Clinic.Infrastructure;
@@ -16,6 +18,9 @@ using Microsoft.AspNetCore.Localization;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 using Serilog;
 
 Log.Logger = new LoggerConfiguration()
@@ -32,6 +37,7 @@ try
         configuration.ReadFrom.Configuration(context.Configuration));
 
     builder.Services.AddControllers();
+    builder.Services.AddSignalR();
     builder.Services.AddEndpointsApiExplorer();
     builder.Services.AddSwaggerGen(options =>
     {
@@ -82,6 +88,26 @@ try
 
     builder.Services.AddInfrastructureServices(builder.Configuration);
     builder.Services.AddApplicationServices();
+    builder.Services.AddSingleton<IRealtimeNotifier, SignalRRealtimeNotifier>();
+
+    var otlpEndpoint = builder.Configuration["OpenTelemetry:OtlpEndpoint"];
+    builder.Services.AddOpenTelemetry()
+        .ConfigureResource(resource => resource.AddService("Clinic.API"))
+        .WithTracing(tracing =>
+        {
+            tracing.AddAspNetCoreInstrumentation()
+                   .AddHttpClientInstrumentation();
+            if (!string.IsNullOrWhiteSpace(otlpEndpoint))
+                tracing.AddOtlpExporter(o => o.Endpoint = new Uri(otlpEndpoint));
+        })
+        .WithMetrics(metrics =>
+        {
+            metrics.AddAspNetCoreInstrumentation()
+                   .AddHttpClientInstrumentation()
+                   .AddMeter("Clinic.API");
+            if (!string.IsNullOrWhiteSpace(otlpEndpoint))
+                metrics.AddOtlpExporter(o => o.Endpoint = new Uri(otlpEndpoint));
+        });
 
     var rateLimitingEnabled = !builder.Configuration.GetValue<bool>("DisableRateLimiting");
     if (rateLimitingEnabled)
@@ -137,9 +163,13 @@ try
     builder.Services.AddCors(options =>
     {
         options.AddPolicy("Frontend", policy =>
+        {
             policy.WithOrigins(allowedOrigins)
                   .AllowAnyHeader()
-                  .AllowAnyMethod());
+                  .AllowAnyMethod();
+            if (allowedOrigins.Length > 0)
+                policy.AllowCredentials();
+        });
     });
 
     builder.Services.AddLocalization();
@@ -221,6 +251,7 @@ try
     }
 
     app.MapControllers();
+    app.MapHub<NotificationsHub>("/hubs/notifications");
     app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
     app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = r => r.Tags.Contains("ready") });
     app.MapHealthChecks("/health");
@@ -256,9 +287,14 @@ try
             service => service.CancelStalePendingAppointmentsAsync(),
             Cron.Hourly);
 
+        recurringJobManager.AddOrUpdate<IAppointmentReminderService>(
+            "send-appointment-reminders",
+            service => service.SendUpcomingAppointmentRemindersAsync(CancellationToken.None),
+            "*/15 * * * *");
+
         recurringJobManager.AddOrUpdate<IRefreshTokenCleanupService>(
             "cleanup-refresh-tokens",
-            service => service.CleanupExpiredTokensAsync(),
+            service => service.CleanupExpiredTokensAsync(CancellationToken.None),
             Cron.Daily);
 
         recurringJobManager.AddOrUpdate<IOutboxProcessor>(

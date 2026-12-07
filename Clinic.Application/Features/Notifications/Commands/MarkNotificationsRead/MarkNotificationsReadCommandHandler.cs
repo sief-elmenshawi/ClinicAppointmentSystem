@@ -29,19 +29,41 @@ public class MarkNotificationsReadCommandHandler
         if (string.IsNullOrEmpty(currentUserId))
             return Result<bool>.Failure(AppMessages.Unauthorized, ErrorType.Forbidden);
 
-        var doctor = await _context.Doctors
-            .AsNoTracking()
-            .FirstOrDefaultAsync(d => d.ApplicationUserId == currentUserId, cancellationToken);
+        int? doctorId = null;
+        int? patientId = null;
 
-        if (doctor is null)
-            return Result<bool>.Failure(AppMessages.DoctorProfileNotFound, ErrorType.NotFound);
+        if (_currentUserService.IsInRole("Doctor") || !_currentUserService.IsInRole("Patient"))
+        {
+            doctorId = await _context.Doctors
+                .AsNoTracking()
+                .Where(d => d.ApplicationUserId == currentUserId)
+                .Select(d => (int?)d.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        if (doctorId is null)
+        {
+            patientId = await _context.Patients
+                .AsNoTracking()
+                .Where(p => p.ApplicationUserId == currentUserId)
+                .Select(p => (int?)p.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        if (doctorId is null && patientId is null)
+        {
+            var message = _currentUserService.IsInRole("Patient")
+                ? AppMessages.NoPatientProfileLinked
+                : AppMessages.DoctorProfileNotFound;
+            return Result<bool>.Failure(message, ErrorType.NotFound);
+        }
 
         var readAt = _clock.UtcNow;
         if (DbExceptionHelper.IsRelationalProvider(_context))
         {
             await _context.Notifications
                 .IgnoreQueryFilters()
-                .Where(n => n.DoctorId == doctor.Id && !n.IsRead)
+                .Where(n => !n.IsRead && (doctorId != null ? n.DoctorId == doctorId : n.PatientId == patientId))
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(n => n.IsRead, true)
                     .SetProperty(n => n.ReadAt, readAt),
@@ -50,7 +72,7 @@ public class MarkNotificationsReadCommandHandler
         else
         {
             var unread = await _context.Notifications
-                .Where(n => n.DoctorId == doctor.Id && !n.IsRead)
+                .Where(n => !n.IsRead && (doctorId != null ? n.DoctorId == doctorId : n.PatientId == patientId))
                 .ToListAsync(cancellationToken);
 
             foreach (var n in unread)

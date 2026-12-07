@@ -14,6 +14,7 @@ public class Appointment : BaseEntity
     public DateTime AppointmentDateTime { get; set; }
     public AppointmentStatus Status { get; set; } = AppointmentStatus.Pending;
     public string? Notes { get; set; }
+    public DateTime? ReminderSentAtUtc { get; set; }
 
     // مهم جدًا لـ Optimistic Concurrency هنستخدمه بعدين في الحجز
     [System.ComponentModel.DataAnnotations.Timestamp]

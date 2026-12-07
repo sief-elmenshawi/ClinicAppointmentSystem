@@ -14,4 +14,10 @@ public interface IIdentityService
     Task DeactivateUserAsync(string userId);
     Task<(bool Succeeded, string? Error)> ChangePasswordAsync(
         string userId, string currentPassword, string newPassword);
+
+    Task<string?> GenerateEmailConfirmationTokenAsync(string userId);
+    Task<(bool Succeeded, string? Error)> ConfirmEmailAsync(string userId, string token);
+    Task<string?> GeneratePasswordResetTokenAsync(string email);
+    Task<(bool Succeeded, string? Error)> ResetPasswordAsync(
+        string email, string token, string newPassword);
 }

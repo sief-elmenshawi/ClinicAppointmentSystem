@@ -2,16 +2,19 @@
 using Clinic.Application.Interfaces;
 using Clinic.Infrastructure.Identity;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Configuration;
 
 namespace Clinic.Infrastructure.Services;
 
 public class IdentityService : IIdentityService
 {
     private readonly UserManager<ApplicationUser> _userManager;
+    private readonly bool _requireConfirmedEmail;
 
-    public IdentityService(UserManager<ApplicationUser> userManager)
+    public IdentityService(UserManager<ApplicationUser> userManager, IConfiguration configuration)
     {
         _userManager = userManager;
+        _requireConfirmedEmail = configuration.GetValue<bool>("AuthSettings:RequireConfirmedEmail");
     }
 
     public async Task<(bool Succeeded, string? UserId, string? Error)> CreateUserAsync(
@@ -55,6 +58,9 @@ public class IdentityService : IIdentityService
             await _userManager.AccessFailedAsync(user);
             return (false, null, null, AppMessages.InvalidCredentials);
         }
+
+        if (_requireConfirmedEmail && !await _userManager.IsEmailConfirmedAsync(user))
+            return (false, null, null, AppMessages.EmailNotConfirmed);
 
         await _userManager.ResetAccessFailedCountAsync(user);
         var roles = await _userManager.GetRolesAsync(user);
@@ -118,6 +124,45 @@ public class IdentityService : IIdentityService
             var errors = string.Join(", ", result.Errors.Select(e => e.Description));
             return (false, errors);
         }
+
+        await _userManager.UpdateSecurityStampAsync(user);
+        return (true, null);
+    }
+
+    public async Task<string?> GenerateEmailConfirmationTokenAsync(string userId)
+    {
+        var user = await _userManager.FindByIdAsync(userId);
+        return user is null ? null : await _userManager.GenerateEmailConfirmationTokenAsync(user);
+    }
+
+    public async Task<(bool Succeeded, string? Error)> ConfirmEmailAsync(string userId, string token)
+    {
+        var user = await _userManager.FindByIdAsync(userId);
+        if (user is null)
+            return (false, AppMessages.UserAccountNoLongerAvailable);
+
+        var result = await _userManager.ConfirmEmailAsync(user, token);
+        return result.Succeeded
+            ? (true, null)
+            : (false, string.Join(", ", result.Errors.Select(e => e.Description)));
+    }
+
+    public async Task<string?> GeneratePasswordResetTokenAsync(string email)
+    {
+        var user = await _userManager.FindByEmailAsync(email);
+        return user is null ? null : await _userManager.GeneratePasswordResetTokenAsync(user);
+    }
+
+    public async Task<(bool Succeeded, string? Error)> ResetPasswordAsync(
+        string email, string token, string newPassword)
+    {
+        var user = await _userManager.FindByEmailAsync(email);
+        if (user is null)
+            return (false, AppMessages.InvalidCredentials);
+
+        var result = await _userManager.ResetPasswordAsync(user, token, newPassword);
+        if (!result.Succeeded)
+            return (false, string.Join(", ", result.Errors.Select(e => e.Description)));
 
         await _userManager.UpdateSecurityStampAsync(user);
         return (true, null);

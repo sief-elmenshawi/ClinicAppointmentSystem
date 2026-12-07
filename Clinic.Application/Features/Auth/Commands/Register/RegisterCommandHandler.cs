@@ -1,4 +1,5 @@
-﻿using Clinic.Application.Common;
+﻿using System.Text.Json;
+using Clinic.Application.Common;
 using Clinic.Application.Interfaces;
 using Clinic.Domain.Entities;
 using MediatR;
@@ -22,10 +23,12 @@ public class RegisterCommandHandler : IRequestHandler<RegisterCommand, Result<in
         _logger = logger;
     }
 
-    public Task<Result<int>> Handle(RegisterCommand request, CancellationToken cancellationToken)
+    public async Task<Result<int>> Handle(RegisterCommand request, CancellationToken cancellationToken)
     {
+        string? createdUserId = null;
+
         // Role is intentionally fixed to "Patient" for public registration.
-        return IdentityAccountHelper.ProvisionUserWithProfileAsync(
+        var result = await IdentityAccountHelper.ProvisionUserWithProfileAsync(
             _context,
             _identityService,
             _logger,
@@ -33,13 +36,34 @@ public class RegisterCommandHandler : IRequestHandler<RegisterCommand, Result<in
             request.Password,
             "Patient",
             AppMessages.RegistrationFailed,
-            userId => new Patient
+            userId =>
             {
-                FullName = request.FullName,
-                ApplicationUserId = userId,
-                DateOfBirth = request.DateOfBirth
+                createdUserId = userId;
+                return new Patient
+                {
+                    FullName = request.FullName,
+                    ApplicationUserId = userId,
+                    DateOfBirth = request.DateOfBirth
+                };
             },
             p => p.Id,
             cancellationToken);
+
+        if (result.IsSuccess && !string.IsNullOrWhiteSpace(createdUserId))
+        {
+            var token = await _identityService.GenerateEmailConfirmationTokenAsync(createdUserId);
+            if (!string.IsNullOrWhiteSpace(token))
+            {
+                _context.OutboxMessages.Add(new OutboxMessage
+                {
+                    Type = OutboxMessageTypes.EmailVerification,
+                    Payload = JsonSerializer.Serialize(new EmailVerificationOutbox(
+                        createdUserId, request.Email, request.FullName, token))
+                });
+                await _context.SaveChangesAsync(cancellationToken);
+            }
+        }
+
+        return result;
     }
 }

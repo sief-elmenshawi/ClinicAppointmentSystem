@@ -46,6 +46,9 @@ namespace Clinic.Infrastructure.Persistence.Migrations
                     b.Property<int>("PatientId")
                         .HasColumnType("int");
 
+                    b.Property<DateTime?>("ReminderSentAtUtc")
+                        .HasColumnType("datetime2");
+
                     b.Property<byte[]>("RowVersion")
                         .IsConcurrencyToken()
                         .ValueGeneratedOnAddOrUpdate()
@@ -281,7 +284,7 @@ namespace Clinic.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
-                    b.Property<int>("DoctorId")
+                    b.Property<int?>("DoctorId")
                         .HasColumnType("int");
 
                     b.Property<bool>("IsRead")
@@ -291,6 +294,9 @@ namespace Clinic.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
+
+                    b.Property<int?>("PatientId")
+                        .HasColumnType("int");
 
                     b.Property<DateTime?>("ReadAt")
                         .HasColumnType("datetime2");
@@ -305,6 +311,10 @@ namespace Clinic.Infrastructure.Persistence.Migrations
                     b.HasIndex("DoctorId", "CreatedAt");
 
                     b.HasIndex("DoctorId", "IsRead");
+
+                    b.HasIndex("PatientId", "CreatedAt");
+
+                    b.HasIndex("PatientId", "IsRead");
 
                     b.ToTable("Notifications");
                 });
@@ -726,10 +736,16 @@ namespace Clinic.Infrastructure.Persistence.Migrations
                     b.HasOne("Clinic.Domain.Entities.Doctor", "Doctor")
                         .WithMany()
                         .HasForeignKey("DoctorId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("Clinic.Domain.Entities.Patient", "Patient")
+                        .WithMany()
+                        .HasForeignKey("PatientId")
+                        .OnDelete(DeleteBehavior.NoAction);
 
                     b.Navigation("Doctor");
+
+                    b.Navigation("Patient");
                 });
 
             modelBuilder.Entity("Clinic.Domain.Entities.Specialization", b =>

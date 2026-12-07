@@ -1,5 +1,6 @@
 ﻿using Clinic.Application.Features.Admin.Commands.RetryOutboxMessage;
 using Clinic.Application.Features.Admin.Queries.GetAdminDashboard;
+using Clinic.Application.Features.Admin.Queries.GetAuditLogs;
 using Clinic.Application.Features.Admin.Queries.GetOutboxDeadLetters;
 using Clinic.Application.Interfaces;
 using MediatR;
@@ -25,6 +26,20 @@ public class AdminDashboardController : ApiControllerBase
     {
         var targetDate = date ?? _clock.Today;
         var result = await Mediator.Send(new GetAdminDashboardQuery(targetDate));
+        return result.ToHttpResult();
+    }
+
+    // GET /api/AdminDashboard/audit-logs
+    [HttpGet("audit-logs")]
+    public async Task<IActionResult> GetAuditLogs(
+        [FromQuery] string? userId,
+        [FromQuery] string? requestName,
+        [FromQuery] bool? isSuccessful,
+        [FromQuery] int pageNumber = 1,
+        [FromQuery] int pageSize = 20)
+    {
+        var result = await Mediator.Send(new GetAuditLogsQuery(
+            userId, requestName, isSuccessful, pageNumber, pageSize));
         return result.ToHttpResult();
     }
 

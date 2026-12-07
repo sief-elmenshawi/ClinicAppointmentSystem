@@ -100,6 +100,20 @@ public static class DependencyInjection
                     ValidAudience = jwtSettings.Audience,
                     IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSettings.Secret))
                 };
+
+                options.Events = new JwtBearerEvents
+                {
+                    OnMessageReceived = context =>
+                    {
+                        var accessToken = context.Request.Query["access_token"];
+                        var path = context.HttpContext.Request.Path;
+                        if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/hubs/notifications"))
+                        {
+                            context.Token = accessToken;
+                        }
+                        return Task.CompletedTask;
+                    }
+                };
             });
 
         if (!disableHangfire && !useInMemory)
@@ -122,8 +136,10 @@ public static class DependencyInjection
         services.Configure<SmsSettings>(configuration.GetSection("SmsSettings"));
 
         services.AddScoped<IAppointmentCleanupService, AppointmentCleanupService>();
+        services.AddScoped<IAppointmentReminderService, AppointmentReminderService>();
         services.AddScoped<IRefreshTokenCleanupService, RefreshTokenCleanupService>();
         services.AddScoped<IOutboxProcessor, OutboxProcessor>();
+        services.AddSingleton<IRealtimeNotifier, NoopRealtimeNotifier>();
         services.AddScoped<IEmailService, EmailService>();
         services.AddHttpClient<ISmsSender, SmsSender>();
 
