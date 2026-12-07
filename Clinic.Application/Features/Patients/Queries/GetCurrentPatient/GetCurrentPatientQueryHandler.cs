@@ -24,10 +24,11 @@ public class GetCurrentPatientQueryHandler
         var userId = _currentUserService.UserId;
 
         var patient = await _context.Patients
+            .AsNoTracking()
             .FirstOrDefaultAsync(p => p.ApplicationUserId == userId, cancellationToken);
 
         if (patient is null)
-            return Result<CurrentPatientDto>.Failure("No patient profile linked to this account.", ErrorType.NotFound);
+            return Result<CurrentPatientDto>.Failure(AppMessages.NoPatientProfileLinked, ErrorType.NotFound);
 
         return Result<CurrentPatientDto>.Success(new CurrentPatientDto(patient.Id, patient.FullName));
     }

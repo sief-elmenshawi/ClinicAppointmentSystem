@@ -3,4 +3,4 @@ using MediatR;
 
 namespace Clinic.Application.Features.Specializations.Commands.CreateSpecialization;
 
-public record CreateSpecializationCommand(string Name) : IRequest<Result<int>>;
+public record CreateSpecializationCommand(string Name, int DepartmentId) : IRequest<Result<int>>;

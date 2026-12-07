@@ -17,6 +17,7 @@ public interface IApplicationDbContext
     DbSet<RefreshToken> RefreshTokens { get; }
     DbSet<DoctorRating> DoctorRatings { get; }
     DbSet<DoctorUnavailability> DoctorUnavailabilities { get; }
+    DbSet<OutboxMessage> OutboxMessages { get; }
     ChangeTracker ChangeTracker { get; }
     Task<int> SaveChangesAsync(CancellationToken cancellationToken);
 }

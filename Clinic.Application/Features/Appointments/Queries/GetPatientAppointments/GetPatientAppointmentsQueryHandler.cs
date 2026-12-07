@@ -30,7 +30,7 @@ public class GetPatientAppointmentsQueryHandler
 
             if (!isOwner)
                 return Result<List<AppointmentDto>>.Failure(
-                    "You are not authorized to view these appointments.", ErrorType.Forbidden);
+                    AppMessages.NotAuthorizedToViewAppointments, ErrorType.Forbidden);
         }
 
         var appointments = await _context.Appointments

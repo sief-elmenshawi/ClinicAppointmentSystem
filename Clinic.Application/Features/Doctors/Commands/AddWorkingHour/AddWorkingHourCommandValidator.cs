@@ -1,4 +1,5 @@
 ﻿using FluentValidation;
+using Clinic.Application.Common;
 
 namespace Clinic.Application.Features.Doctors.Commands.AddWorkingHour;
 
@@ -10,10 +11,10 @@ public class AddWorkingHourCommandValidator : AbstractValidator<AddWorkingHourCo
 
         RuleFor(x => x.EndTime)
             .GreaterThan(x => x.StartTime)
-            .WithMessage("End time must be after start time.");
+            .WithMessage(_ => AppMessages.EndTimeAfterStart);
 
         RuleFor(x => x.SlotDurationMinutes)
             .InclusiveBetween(10, 120)
-            .WithMessage("Slot duration must be between 10 and 120 minutes.");
+            .WithMessage(_ => AppMessages.SlotDurationRange);
     }
 }

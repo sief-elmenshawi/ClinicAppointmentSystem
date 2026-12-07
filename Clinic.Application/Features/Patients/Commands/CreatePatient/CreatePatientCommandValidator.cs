@@ -1,14 +1,18 @@
-﻿using FluentValidation;
+﻿using Clinic.Application.Common;
+using Clinic.Application.Interfaces;
+using FluentValidation;
 
 namespace Clinic.Application.Features.Patients.Commands.CreatePatient;
 
 public class CreatePatientCommandValidator : AbstractValidator<CreatePatientCommand>
 {
-    public CreatePatientCommandValidator()
+    public CreatePatientCommandValidator(IClinicClock clock)
     {
         RuleFor(x => x.FullName).NotEmpty().MaximumLength(150);
         RuleFor(x => x.Email).NotEmpty().EmailAddress();
-        RuleFor(x => x.Password).NotEmpty().MinimumLength(6);
-        RuleFor(x => x.DateOfBirth).LessThan(DateTime.UtcNow).WithMessage("Date of birth must be in the past.");
+        RuleFor(x => x.Password).ValidClinicPassword();
+        RuleFor(x => x.DateOfBirth)
+            .Must(dob => dob < clock.UtcNow)
+            .WithMessage(_ => AppMessages.DateOfBirthMustBePast);
     }
 }

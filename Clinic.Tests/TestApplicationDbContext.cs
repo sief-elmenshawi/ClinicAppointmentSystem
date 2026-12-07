@@ -18,12 +18,13 @@ public class TestApplicationDbContext : DbContext, IApplicationDbContext
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<DoctorRating> DoctorRatings => Set<DoctorRating>();
-
     public DbSet<DoctorUnavailability> DoctorUnavailabilities => Set<DoctorUnavailability>();
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
-        // ضروري نعمل Override للـ Unique Index هنا كمان عشان الـ InMemory Provider يحاكي نفس سلوك الـ Double Booking
+        // Note: EF Core InMemory does not enforce unique indexes or foreign keys;
+        // relational DB tests are required to verify DB-level constraint enforcement.
         modelBuilder.Entity<Appointment>()
             .HasIndex(a => new { a.DoctorId, a.AppointmentDateTime })
             .IsUnique();

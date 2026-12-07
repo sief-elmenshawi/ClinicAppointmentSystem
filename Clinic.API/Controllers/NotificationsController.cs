@@ -1,4 +1,4 @@
-using Clinic.Application.Features.Notifications.Commands.MarkNotificationsRead;
+﻿using Clinic.Application.Features.Notifications.Commands.MarkNotificationsRead;
 using Clinic.Application.Features.Notifications.Queries.GetMyNotifications;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
@@ -6,23 +6,16 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace Clinic.API.Controllers;
 
-[ApiController]
-[Route("api/[controller]")]
 [Authorize(Roles = "Doctor")]
-public class NotificationsController : ControllerBase
+public class NotificationsController : ApiControllerBase
 {
-    private readonly IMediator _mediator;
-
-    public NotificationsController(IMediator mediator)
-    {
-        _mediator = mediator;
-    }
+    public NotificationsController(IMediator mediator) : base(mediator) { }
 
     // GET /api/notifications
     [HttpGet]
     public async Task<IActionResult> GetMine()
     {
-        var result = await _mediator.Send(new GetMyNotificationsQuery());
+        var result = await Mediator.Send(new GetMyNotificationsQuery());
         return result.ToHttpResult();
     }
 
@@ -30,7 +23,7 @@ public class NotificationsController : ControllerBase
     [HttpPut("read-all")]
     public async Task<IActionResult> MarkAllRead()
     {
-        var result = await _mediator.Send(new MarkNotificationsReadCommand());
+        var result = await Mediator.Send(new MarkNotificationsReadCommand());
         return result.ToHttpActionResult();
     }
 }

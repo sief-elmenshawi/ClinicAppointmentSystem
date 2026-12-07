@@ -1,11 +1,19 @@
-using Clinic.API;
+﻿using Clinic.API;
 using Clinic.Application;
 using Clinic.Application.Interfaces;
 using Clinic.Infrastructure;
+using Clinic.Infrastructure.Persistence;
 using Clinic.Infrastructure.Persistence.Seed;
 using Hangfire;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.Localization;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
+using Asp.Versioning;
 using Serilog;
+using System.Globalization;
+using System.Threading.RateLimiting;
 
 Log.Logger = new LoggerConfiguration()
     .WriteTo.Console()
@@ -17,17 +25,29 @@ try
 
     var builder = WebApplication.CreateBuilder(args);
 
-    // ── Logging ──────────────────────────────────
     builder.Host.UseSerilog((context, configuration) =>
         configuration.ReadFrom.Configuration(context.Configuration));
 
-    // ── Services ─────────────────────────────────
     builder.Services.AddControllers();
     builder.Services.AddEndpointsApiExplorer();
     builder.Services.AddSwaggerGen();
     builder.Services.AddProblemDetails();
 
-    // ── Response Compression (GZip/Deflate للجداول الكبيرة من Browsers/ـ Mobile) ──
+    builder.Services.AddApiVersioning(options =>
+    {
+        options.DefaultApiVersion = new ApiVersion(1, 0);
+        options.AssumeDefaultVersionWhenUnspecified = true;
+        options.ReportApiVersions = true;
+        options.ApiVersionReader = ApiVersionReader.Combine(
+            new UrlSegmentApiVersionReader(),
+            new HeaderApiVersionReader("x-api-version"),
+            new QueryStringApiVersionReader("api-version"));
+    }).AddApiExplorer(options =>
+    {
+        options.GroupNameFormat = "'v'VVV";
+        options.SubstituteApiVersionInUrl = true;
+    });
+
     builder.Services.AddResponseCompression(options =>
     {
         options.EnableForHttps = true;
@@ -38,20 +58,36 @@ try
     builder.Services.AddInfrastructureServices(builder.Configuration);
     builder.Services.AddApplicationServices();
 
-    builder.Services.AddRateLimiter(options =>
+    var rateLimitingEnabled = !builder.Configuration.GetValue<bool>("DisableRateLimiting");
+    if (rateLimitingEnabled)
     {
-        options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-        options.AddFixedWindowLimiter("AuthPolicy", opt =>
+        builder.Services.AddRateLimiter(options =>
         {
-            opt.PermitLimit = 5;
-            opt.Window = TimeSpan.FromMinutes(1);
-            opt.QueueLimit = 0;
-        });
-    });
+            options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+            options.AddPolicy("AuthPolicy", context =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                    factory: _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 5,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0,
+                        QueueProcessingOrder = QueueProcessingOrder.OldestFirst
+                    }));
 
-    // ══ CORS ══
-    // الـ origins المُسمح بيها بتتقرا من الـ config (Cors:AllowedOrigins) عشان تقدر
-    // ترفع الفرونت على أي دومين (Vercel/Netlify) وتضيفه في الـ Production من غير تعديل كود.
+            options.AddPolicy("PublicReadPolicy", context =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                    factory: _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 120,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0,
+                        QueueProcessingOrder = QueueProcessingOrder.OldestFirst
+                    }));
+        });
+    }
+
     var allowedOrigins = builder.Configuration
         .GetSection("Cors:AllowedOrigins")
         .Get<string[]>() ?? [];
@@ -64,9 +100,29 @@ try
                   .AllowAnyMethod());
     });
 
+    builder.Services.AddLocalization();
+
     var app = builder.Build();
 
-    // ── Middleware Pipeline (الترتيب مهم جدًا) ───
+    var supportedCultures = new[] { new CultureInfo("en"), new CultureInfo("ar") };
+    var localizationOptions = new RequestLocalizationOptions
+    {
+        DefaultRequestCulture = new RequestCulture("en"),
+        SupportedCultures = supportedCultures,
+        SupportedUICultures = supportedCultures
+    };
+    localizationOptions.RequestCultureProviders = new IRequestCultureProvider[]
+    {
+        new QueryStringRequestCultureProvider(),
+        new AcceptLanguageHeaderRequestCultureProvider()
+    };
+
+    app.UseForwardedHeaders(new ForwardedHeadersOptions
+    {
+        ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
+    });
+
+    app.UseRequestLocalization(localizationOptions);
     app.UseSerilogRequestLogging();
     app.UseMiddleware<Clinic.API.Middlewares.ExceptionHandlingMiddleware>();
 
@@ -76,40 +132,59 @@ try
         app.UseSwaggerUI();
     }
 
-    // HTTPS redirect معطّل في الـ Development حتى لا يكسر اتصال الواجهة عبر الـ proxy
     if (!app.Environment.IsDevelopment())
     {
         app.UseHttpsRedirection();
     }
     app.UseResponseCompression();
     app.UseCors("Frontend");
-    app.UseRateLimiter();
+    if (rateLimitingEnabled)
+    {
+        app.UseRateLimiter();
+    }
     app.UseAuthentication();
     app.UseAuthorization();
 
-    app.MapControllers();
-    app.MapHealthChecks("/health");
-    // لوحة الـ dashboard مش مفتوحة لأي حد — محتاجة Bearer token بيوزر عليه صلاحية Admin
-    app.UseHangfireDashboard("/hangfire", new DashboardOptions
+    var hangfireEnabled = !builder.Configuration.GetValue<bool>("DisableHangfire") && !builder.Configuration.GetValue<bool>("UseInMemoryDatabase");
+    if (hangfireEnabled)
     {
-        Authorization = new[] { new HangfireAdminAuthFilter() }
-    });
-
-    // ── Seed Data (Roles + Admin + Clinics/Doctors) ───
-    // فقط في الـ Development — لا نزرع حساب Admin بكلمة سر معروفة في Production
-    if (app.Environment.IsDevelopment())
-    {
-        using (var scope = app.Services.CreateScope())
+        app.UseHangfireDashboard("/hangfire", new DashboardOptions
         {
-            await RoleSeeder.SeedRolesAsync(scope.ServiceProvider);
-            await AdminSeeder.SeedAdminAsync(scope.ServiceProvider);
+            Authorization = new[] { new HangfireAdminAuthFilter() }
+        });
+    }
+
+    app.MapControllers();
+    app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
+    app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = r => r.Tags.Contains("ready") });
+    app.MapHealthChecks("/health");
+
+    var useInMemory = builder.Configuration.GetValue<bool>("UseInMemoryDatabase");
+    var applyMigrations = (app.Environment.IsDevelopment() || builder.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup"))
+                          && !useInMemory;
+    var seedDemoData = app.Environment.IsDevelopment() || builder.Configuration.GetValue<bool>("Database:SeedOnStartup");
+    if (!useInMemory)
+    {
+        using var scope = app.Services.CreateScope();
+        if (applyMigrations)
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            await db.Database.MigrateAsync();
+        }
+
+        await RoleSeeder.SeedRolesAsync(scope.ServiceProvider);
+        await AdminSeeder.SeedAdminAsync(scope.ServiceProvider, builder.Configuration, app.Environment.IsDevelopment());
+
+        if (seedDemoData)
+        {
             await ClinicSeeder.SeedClinicsAndDoctorsAsync(scope.ServiceProvider);
         }
     }
 
-    // ── Recurring Jobs (Hangfire) ──────────────────
-    using (var jobScope = app.Services.CreateScope())
+    // Recurring Jobs (Hangfire)
+    if (hangfireEnabled)
     {
+        using var jobScope = app.Services.CreateScope();
         var recurringJobManager = jobScope.ServiceProvider.GetRequiredService<IRecurringJobManager>();
         recurringJobManager.AddOrUpdate<IAppointmentCleanupService>(
             "cancel-stale-appointments",
@@ -120,6 +195,11 @@ try
             "cleanup-refresh-tokens",
             service => service.CleanupExpiredTokensAsync(),
             Cron.Daily);
+
+        recurringJobManager.AddOrUpdate<IOutboxProcessor>(
+            "process-outbox-messages",
+            service => service.ProcessPendingAsync(CancellationToken.None),
+            "*/1 * * * *");
     }
 
     app.Run();
@@ -127,8 +207,13 @@ try
 catch (Exception ex)
 {
     Log.Fatal(ex, "Clinic API terminated unexpectedly");
+    throw;
 }
 finally
 {
     Log.CloseAndFlush();
 }
+
+public partial class Program { }
+
+

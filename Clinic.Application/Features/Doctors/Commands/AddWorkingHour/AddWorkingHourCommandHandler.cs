@@ -9,10 +9,12 @@ namespace Clinic.Application.Features.Doctors.Commands.AddWorkingHour;
 public class AddWorkingHourCommandHandler : IRequestHandler<AddWorkingHourCommand, Result<int>>
 {
     private readonly IApplicationDbContext _context;
+    private readonly ICacheService _cache;
 
-    public AddWorkingHourCommandHandler(IApplicationDbContext context)
+    public AddWorkingHourCommandHandler(IApplicationDbContext context, ICacheService cache)
     {
         _context = context;
+        _cache = cache;
     }
 
     public async Task<Result<int>> Handle(AddWorkingHourCommand request, CancellationToken cancellationToken)
@@ -21,17 +23,15 @@ public class AddWorkingHourCommandHandler : IRequestHandler<AddWorkingHourComman
             .AnyAsync(d => d.Id == request.DoctorId, cancellationToken);
 
         if (!doctorExists)
-            return Result<int>.Failure("Doctor not found.", ErrorType.NotFound);
+            return Result<int>.Failure(AppMessages.DoctorNotFound, ErrorType.NotFound);
 
-        // امنع تداخل مواعيد الشغل لنفس اليوم (مثلاً 10-2 و 1-3 متعارضين)
         var overlaps = await _context.DoctorWorkingHours
             .Where(w => w.DoctorId == request.DoctorId && w.DayOfWeek == request.DayOfWeek)
-            .AnyAsync(w =>
-                request.StartTime < w.EndTime && request.EndTime > w.StartTime,
+            .AnyAsync(w => request.StartTime < w.EndTime && request.EndTime > w.StartTime,
                 cancellationToken);
 
         if (overlaps)
-            return Result<int>.Failure("This time range overlaps with an existing working hour.", ErrorType.Conflict);
+            return Result<int>.Failure(AppMessages.WorkingHourOverlap, ErrorType.Conflict);
 
         var workingHour = new DoctorWorkingHour
         {
@@ -44,6 +44,7 @@ public class AddWorkingHourCommandHandler : IRequestHandler<AddWorkingHourComman
 
         _context.DoctorWorkingHours.Add(workingHour);
         await _context.SaveChangesAsync(cancellationToken);
+        await _cache.RemoveByPrefixAsync(CacheKeys.AvailableSlotsPrefix + request.DoctorId + ":", cancellationToken);
 
         return Result<int>.Success(workingHour.Id);
     }

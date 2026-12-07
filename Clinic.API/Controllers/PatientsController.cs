@@ -6,22 +6,15 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace Clinic.API.Controllers;
 
-[ApiController]
-[Route("api/[controller]")]
-public class PatientsController : ControllerBase
+public class PatientsController : ApiControllerBase
 {
-    private readonly IMediator _mediator;
-
-    public PatientsController(IMediator mediator)
-    {
-        _mediator = mediator;
-    }
+    public PatientsController(IMediator mediator) : base(mediator) { }
 
     [Authorize(Roles = "Admin")]
     [HttpPost]
     public async Task<IActionResult> Create(CreatePatientCommand command)
     {
-        var result = await _mediator.Send(command);
+        var result = await Mediator.Send(command);
         return result.ToHttpResult();
     }
 
@@ -29,7 +22,7 @@ public class PatientsController : ControllerBase
     [HttpGet("me")]
     public async Task<IActionResult> GetMe()
     {
-        var result = await _mediator.Send(new GetCurrentPatientQuery());
+        var result = await Mediator.Send(new GetCurrentPatientQuery());
         return result.ToHttpResult();
     }
 }

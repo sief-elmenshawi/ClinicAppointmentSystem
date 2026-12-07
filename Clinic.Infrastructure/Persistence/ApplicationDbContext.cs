@@ -22,6 +22,8 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>, IApplica
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<DoctorRating> DoctorRatings => Set<DoctorRating>();
     public DbSet<DoctorUnavailability> DoctorUnavailabilities => Set<DoctorUnavailability>();
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
@@ -31,9 +33,9 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>, IApplica
         builder.Entity<Doctor>().HasQueryFilter(d => !d.IsDeleted);
         builder.Entity<Patient>().HasQueryFilter(p => !p.IsDeleted);
 
-        builder.Entity<Appointment>().HasQueryFilter(a => !a.Doctor.IsDeleted);
+        builder.Entity<Appointment>().HasQueryFilter(a => !a.Doctor.IsDeleted && !a.Patient.IsDeleted);
         builder.Entity<DoctorWorkingHour>().HasQueryFilter(w => !w.Doctor.IsDeleted);
-        builder.Entity<DoctorRating>().HasQueryFilter(r => !r.Doctor.IsDeleted);
+        builder.Entity<DoctorRating>().HasQueryFilter(r => !r.Doctor.IsDeleted && !r.Patient.IsDeleted);
         builder.Entity<DoctorUnavailability>().HasQueryFilter(u => !u.Doctor.IsDeleted);
         builder.Entity<Notification>().HasQueryFilter(n => !n.Doctor.IsDeleted);
     }

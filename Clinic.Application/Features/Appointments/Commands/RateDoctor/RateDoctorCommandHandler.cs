@@ -11,11 +11,13 @@ public class RateDoctorCommandHandler : IRequestHandler<RateDoctorCommand, Resul
 {
     private readonly IApplicationDbContext _context;
     private readonly ICurrentUserService _currentUserService;
+    private readonly ICacheService _cache;
 
-    public RateDoctorCommandHandler(IApplicationDbContext context, ICurrentUserService currentUserService)
+    public RateDoctorCommandHandler(IApplicationDbContext context, ICurrentUserService currentUserService, ICacheService cache)
     {
         _context = context;
         _currentUserService = currentUserService;
+        _cache = cache;
     }
 
     public async Task<Result<int>> Handle(RateDoctorCommand request, CancellationToken cancellationToken)
@@ -25,22 +27,19 @@ public class RateDoctorCommandHandler : IRequestHandler<RateDoctorCommand, Resul
             .FirstOrDefaultAsync(a => a.Id == request.AppointmentId, cancellationToken);
 
         if (appointment is null)
-            return Result<int>.Failure("Appointment not found.", ErrorType.NotFound);
+            return Result<int>.Failure(AppMessages.AppointmentNotFound, ErrorType.NotFound);
 
-        // تأكد إن المريض صاحب التوكن هو نفسه صاحب الحجز
         if (appointment.Patient.ApplicationUserId != _currentUserService.UserId)
-            return Result<int>.Failure("You are not authorized to rate this appointment.", ErrorType.Forbidden);
+            return Result<int>.Failure(AppMessages.NotAuthorizedToRateAppointment, ErrorType.Forbidden);
 
-        // تأكد إن الكشف اتعمل فعلاً
         if (appointment.Status != AppointmentStatus.Completed)
-            return Result<int>.Failure("You can only rate completed appointments.", ErrorType.Conflict);
+            return Result<int>.Failure(AppMessages.CanOnlyRateCompleted, ErrorType.Conflict);
 
-        // تأكد إنه ماقيّمهاش قبل كده
         var alreadyRated = await _context.DoctorRatings
             .AnyAsync(r => r.AppointmentId == request.AppointmentId, cancellationToken);
 
         if (alreadyRated)
-            return Result<int>.Failure("You have already rated this appointment.", ErrorType.Conflict);
+            return Result<int>.Failure(AppMessages.AlreadyRated, ErrorType.Conflict);
 
         var rating = new DoctorRating
         {
@@ -59,9 +58,10 @@ public class RateDoctorCommandHandler : IRequestHandler<RateDoctorCommand, Resul
         }
         catch (DbUpdateException ex) when (DbExceptionHelper.IsUniqueConstraintViolation(ex))
         {
-            return Result<int>.Failure("This appointment has already been rated.", ErrorType.Conflict);
+            return Result<int>.Failure(AppMessages.AppointmentAlreadyRated, ErrorType.Conflict);
         }
 
+        await _cache.RemoveAsync(CacheKeys.DoctorRatings(appointment.DoctorId), cancellationToken);
         return Result<int>.Success(rating.Id);
     }
 }

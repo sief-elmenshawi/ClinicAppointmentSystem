@@ -1,4 +1,6 @@
-﻿public interface IIdentityService
+﻿namespace Clinic.Application.Interfaces;
+
+public interface IIdentityService
 {
     Task<(bool Succeeded, string? UserId, string? Error)> CreateUserAsync(
         string email, string password, string role);
@@ -8,5 +10,6 @@
 
     Task<string?> GetUserEmailAsync(string userId);
     Task<IList<string>> GetRolesByUserIdAsync(string userId);
-
+    Task DeleteUserAsync(string userId);
+    Task DeactivateUserAsync(string userId);
 }

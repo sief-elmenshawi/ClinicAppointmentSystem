@@ -1,4 +1,5 @@
-﻿using Clinic.Application.Interfaces;
+﻿using Clinic.Application.Common;
+using Clinic.Application.Interfaces;
 using Clinic.Infrastructure.Identity;
 using Microsoft.AspNetCore.Identity;
 
@@ -25,7 +26,14 @@ public class IdentityService : IIdentityService
             return (false, null, errors);
         }
 
-        await _userManager.AddToRoleAsync(user, role);
+        var roleResult = await _userManager.AddToRoleAsync(user, role);
+        if (!roleResult.Succeeded)
+        {
+            var errors = string.Join(", ", roleResult.Errors.Select(e => e.Description));
+            await _userManager.DeleteAsync(user);
+            return (false, null, errors);
+        }
+
         return (true, user.Id, null);
     }
 
@@ -35,25 +43,65 @@ public class IdentityService : IIdentityService
         var user = await _userManager.FindByEmailAsync(email);
 
         if (user is null)
-            return (false, null, null, "Invalid email or password.");
+            return (false, null, null, AppMessages.InvalidCredentials);
+
+        if (await _userManager.IsLockedOutAsync(user))
+            return (false, null, null, AppMessages.InvalidCredentials);
 
         var isPasswordValid = await _userManager.CheckPasswordAsync(user, password);
 
         if (!isPasswordValid)
-            return (false, null, null, "Invalid email or password.");
+        {
+            await _userManager.AccessFailedAsync(user);
+            return (false, null, null, AppMessages.InvalidCredentials);
+        }
 
+        await _userManager.ResetAccessFailedCountAsync(user);
         var roles = await _userManager.GetRolesAsync(user);
 
         return (true, user.Id, roles, null);
     }
+
     public async Task<string?> GetUserEmailAsync(string userId)
     {
         var user = await _userManager.FindByIdAsync(userId);
         return user?.Email;
     }
+
     public async Task<IList<string>> GetRolesByUserIdAsync(string userId)
     {
         var user = await _userManager.FindByIdAsync(userId);
         return user is null ? new List<string>() : await _userManager.GetRolesAsync(user);
+    }
+
+    public async Task DeleteUserAsync(string userId)
+    {
+        var user = await _userManager.FindByIdAsync(userId);
+        if (user is not null)
+        {
+            var result = await _userManager.DeleteAsync(user);
+            if (!result.Succeeded)
+            {
+                var errors = string.Join(", ", result.Errors.Select(e => e.Description));
+                throw new InvalidOperationException($"Failed to delete identity user '{userId}': {errors}");
+            }
+        }
+    }
+
+    public async Task DeactivateUserAsync(string userId)
+    {
+        var user = await _userManager.FindByIdAsync(userId);
+        if (user is null)
+            return;
+
+        await _userManager.SetLockoutEnabledAsync(user, true);
+        var lockResult = await _userManager.SetLockoutEndDateAsync(user, DateTimeOffset.MaxValue);
+        if (!lockResult.Succeeded)
+        {
+            var errors = string.Join(", ", lockResult.Errors.Select(e => e.Description));
+            throw new InvalidOperationException($"Failed to deactivate identity user '{userId}': {errors}");
+        }
+
+        await _userManager.UpdateSecurityStampAsync(user);
     }
 }

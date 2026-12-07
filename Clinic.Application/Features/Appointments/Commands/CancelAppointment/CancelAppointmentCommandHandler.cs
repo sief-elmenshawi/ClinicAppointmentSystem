@@ -10,12 +10,14 @@ public class CancelAppointmentCommandHandler : IRequestHandler<CancelAppointment
 {
     private readonly IApplicationDbContext _context;
     private readonly ICurrentUserService _currentUserService;
+    private readonly ICacheService _cache;
 
     public CancelAppointmentCommandHandler(
-        IApplicationDbContext context, ICurrentUserService currentUserService)
+        IApplicationDbContext context, ICurrentUserService currentUserService, ICacheService cache)
     {
         _context = context;
         _currentUserService = currentUserService;
+        _cache = cache;
     }
 
     public async Task<Result<bool>> Handle(CancelAppointmentCommand request, CancellationToken cancellationToken)
@@ -26,7 +28,7 @@ public class CancelAppointmentCommandHandler : IRequestHandler<CancelAppointment
             .FirstOrDefaultAsync(a => a.Id == request.AppointmentId, cancellationToken);
 
         if (appointment is null)
-            return Result<bool>.Failure("Appointment not found.", ErrorType.NotFound);
+            return Result<bool>.Failure(AppMessages.AppointmentNotFound, ErrorType.NotFound);
 
         var currentUserId = _currentUserService.UserId;
         var isAdmin = _currentUserService.IsInRole("Admin");
@@ -34,13 +36,16 @@ public class CancelAppointmentCommandHandler : IRequestHandler<CancelAppointment
                       || appointment.Patient.ApplicationUserId == currentUserId;
 
         if (!isAdmin && !isOwner)
-            return Result<bool>.Failure("You are not authorized to cancel this appointment.", ErrorType.Forbidden);
+            return Result<bool>.Failure(AppMessages.NotAuthorizedToCancelAppointment, ErrorType.Forbidden);
 
         if (appointment.Status == AppointmentStatus.Completed)
-            return Result<bool>.Failure("Cannot cancel a completed appointment.", ErrorType.Conflict);
+            return Result<bool>.Failure(AppMessages.CannotCancelCompletedAppointment, ErrorType.Conflict);
 
         if (appointment.Status == AppointmentStatus.Cancelled)
-            return Result<bool>.Failure("Appointment is already cancelled.", ErrorType.Conflict);
+            return Result<bool>.Failure(AppMessages.AppointmentAlreadyCancelled, ErrorType.Conflict);
+
+        if (appointment.Status == AppointmentStatus.NoShow)
+            return Result<bool>.Failure(AppMessages.CannotCancelNoShowAppointment, ErrorType.Conflict);
 
         appointment.Status = AppointmentStatus.Cancelled;
         try
@@ -49,9 +54,10 @@ public class CancelAppointmentCommandHandler : IRequestHandler<CancelAppointment
         }
         catch (DbUpdateConcurrencyException)
         {
-            return Result<bool>.Failure("This appointment was modified by another request. Please refresh and try again.", ErrorType.Conflict);
+            return Result<bool>.Failure(AppMessages.AppointmentModifiedConflict, ErrorType.Conflict);
         }
 
+        await _cache.RemoveAsync(CacheKeys.AvailableSlots(appointment.DoctorId, DateOnly.FromDateTime(appointment.AppointmentDateTime)), cancellationToken);
         return Result<bool>.Success(true);
     }
 }

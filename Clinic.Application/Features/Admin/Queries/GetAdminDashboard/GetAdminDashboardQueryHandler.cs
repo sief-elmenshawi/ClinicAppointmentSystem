@@ -60,7 +60,10 @@ public class GetAdminDashboardQueryHandler
         var patientsCount = await _context.Patients.CountAsync(cancellationToken);
 
         var waitingList = await _context.Appointments
-            .Where(a => a.Status == AppointmentStatus.Pending && a.AppointmentDateTime >= dayStart)
+            .AsNoTracking()
+            .Where(a => a.Status == AppointmentStatus.Pending
+                        && a.AppointmentDateTime >= dayStart
+                        && a.AppointmentDateTime < dayEnd)
             .OrderBy(a => a.AppointmentDateTime)
             .Take(20)
             .Select(a => new WaitingListItemDto(

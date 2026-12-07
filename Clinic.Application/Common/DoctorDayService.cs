@@ -14,10 +14,6 @@ public class DoctorDayService
         _context = context;
     }
 
-    /// <summary>
-    /// يحسب لكل دكتور حالته في يوم معين:
-    /// Absent (إجازة) - Off (مش يوم شغل) - Working (عنده حجوزات) - Free (يوم شغل من غير حجوزات)
-    /// </summary>
     public async Task<List<DoctorDayStatusDto>> ComputeAsync(
         List<Doctor> doctors, DateOnly date, CancellationToken cancellationToken)
     {
@@ -46,15 +42,16 @@ public class DoctorDayService
         var dayStart = date.ToDateTime(TimeOnly.MinValue);
         var dayEnd = dayStart.AddDays(1);
 
-        var bookedByDoctor = await _context.Appointments
+        var bookedTimesByDoctor = (await _context.Appointments
             .AsNoTracking()
             .Where(a => doctorIds.Contains(a.DoctorId)
                         && a.AppointmentDateTime >= dayStart
                         && a.AppointmentDateTime < dayEnd
                         && a.Status != AppointmentStatus.Cancelled)
+            .Select(a => new { a.DoctorId, a.AppointmentDateTime })
+            .ToListAsync(cancellationToken))
             .GroupBy(a => a.DoctorId)
-            .Select(g => new { DoctorId = g.Key, Count = g.Count() })
-            .ToDictionaryAsync(x => x.DoctorId, x => x.Count, cancellationToken);
+            .ToDictionary(g => g.Key, g => g.Select(x => x.AppointmentDateTime).ToHashSet());
 
         var result = new List<DoctorDayStatusDto>();
 
@@ -70,8 +67,7 @@ public class DoctorDayService
                 continue;
             }
 
-            var isWorkingToday = hoursByDoctor.TryGetValue(doctor.Id, out var workingHour);
-            if (!isWorkingToday || workingHour!.Count == 0)
+            if (!hoursByDoctor.TryGetValue(doctor.Id, out var workingHours) || workingHours.Count == 0)
             {
                 result.Add(new DoctorDayStatusDto(
                     doctor.Id, doctor.FullName, specName, doctor.ConsultationFee,
@@ -79,15 +75,31 @@ public class DoctorDayService
                 continue;
             }
 
-            var start = workingHour.Min(w => w.StartTime);
-            var end = workingHour.Max(w => w.EndTime);
-            var durationMinutes = workingHour.First().SlotDurationMinutes;
+            var start = workingHours.Min(w => w.StartTime);
+            var end = workingHours.Max(w => w.EndTime);
+            var durationMinutes = workingHours.Min(w => w.SlotDurationMinutes);
 
-            var totalSlots = workingHour.Sum(w =>
-                (int)((w.EndTime - w.StartTime).TotalMinutes / w.SlotDurationMinutes));
+            var bookedTimes = bookedTimesByDoctor.TryGetValue(doctor.Id, out var set)
+                ? set
+                : new HashSet<DateTime>();
 
-            var bookedCount = bookedByDoctor.TryGetValue(doctor.Id, out var c) ? c : 0;
-            var availableCount = Math.Max(0, totalSlots - bookedCount);
+            var totalSlots = 0;
+            var availableCount = 0;
+            foreach (var wh in workingHours)
+            {
+                var slotStart = date.ToDateTime(TimeOnly.FromTimeSpan(wh.StartTime));
+                var shiftEnd = date.ToDateTime(TimeOnly.FromTimeSpan(wh.EndTime));
+
+                while (slotStart.AddMinutes(wh.SlotDurationMinutes) <= shiftEnd)
+                {
+                    totalSlots++;
+                    if (!bookedTimes.Contains(slotStart))
+                        availableCount++;
+                    slotStart = slotStart.AddMinutes(wh.SlotDurationMinutes);
+                }
+            }
+
+            var bookedCount = bookedTimes.Count;
             var status = bookedCount > 0 ? "Working" : "Free";
 
             result.Add(new DoctorDayStatusDto(

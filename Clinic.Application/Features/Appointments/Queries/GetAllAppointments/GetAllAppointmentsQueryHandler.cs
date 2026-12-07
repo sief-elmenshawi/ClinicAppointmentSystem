@@ -1,4 +1,4 @@
-using Clinic.Application.Common;
+﻿using Clinic.Application.Common;
 using Clinic.Application.Interfaces;
 using Clinic.Domain.Enums;
 using MediatR;
@@ -19,6 +19,9 @@ public class GetAllAppointmentsQueryHandler
     public async Task<Result<PagedResult<AppointmentDto>>> Handle(
         GetAllAppointmentsQuery request, CancellationToken cancellationToken)
     {
+        var page = request.PageNumber <= 0 ? 1 : request.PageNumber;
+        var size = request.PageSize <= 0 ? 20 : Math.Min(request.PageSize, 100);
+
         var query = _context.Appointments.AsNoTracking();
 
         if (request.DoctorId is int doctorId)
@@ -40,8 +43,8 @@ public class GetAllAppointmentsQueryHandler
 
         var items = await query
             .OrderBy(a => a.AppointmentDateTime)
-            .Skip((request.PageNumber - 1) * request.PageSize)
-            .Take(request.PageSize)
+            .Skip((page - 1) * size)
+            .Take(size)
             .Select(a => new AppointmentDto(
                 a.Id, a.Doctor.FullName, a.Patient.FullName,
                 a.AppointmentDateTime, a.Status, a.Notes))
@@ -50,8 +53,8 @@ public class GetAllAppointmentsQueryHandler
         var result = new PagedResult<AppointmentDto>
         {
             Items = items,
-            PageNumber = request.PageNumber,
-            PageSize = request.PageSize,
+            PageNumber = page,
+            PageSize = size,
             TotalCount = totalCount
         };
 

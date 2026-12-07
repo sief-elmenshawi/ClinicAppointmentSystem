@@ -1,3 +1,4 @@
+﻿using Clinic.Application.Interfaces;
 using Clinic.Application.Features.Admin.Queries.GetAdminDashboard;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
@@ -5,24 +6,22 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace Clinic.API.Controllers;
 
-[ApiController]
-[Route("api/[controller]")]
 [Authorize(Roles = "Admin")]
-public class AdminDashboardController : ControllerBase
+public class AdminDashboardController : ApiControllerBase
 {
-    private readonly IMediator _mediator;
+    private readonly IClinicClock _clock;
 
-    public AdminDashboardController(IMediator mediator)
+    public AdminDashboardController(IMediator mediator, IClinicClock clock) : base(mediator)
     {
-        _mediator = mediator;
+        _clock = clock;
     }
 
-    // GET /api/admin/dashboard?date=2026-09-12
+    // GET /api/AdminDashboard?date=2026-09-12
     [HttpGet]
     public async Task<IActionResult> Get([FromQuery] DateOnly? date)
     {
-        var targetDate = date ?? DateOnly.FromDateTime(DateTime.Today);
-        var result = await _mediator.Send(new GetAdminDashboardQuery(targetDate));
+        var targetDate = date ?? _clock.Today;
+        var result = await Mediator.Send(new GetAdminDashboardQuery(targetDate));
         return result.ToHttpResult();
     }
 }

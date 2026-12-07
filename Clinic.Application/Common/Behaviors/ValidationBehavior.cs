@@ -27,11 +27,8 @@ public class ValidationBehavior<TRequest, TResponse> : IPipelineBehavior<TReques
             .Where(f => f is not null)
             .ToList();
 
-        if (failures.Any())
-        {
-            var errorMessage = string.Join(" | ", failures.Select(f => f.ErrorMessage));
-            throw new ValidationException(errorMessage);
-        }
+        if (failures.Count > 0)
+            throw new ValidationException(failures);
 
         return await next(cancellationToken);
     }

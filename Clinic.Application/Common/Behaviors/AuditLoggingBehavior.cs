@@ -3,7 +3,6 @@ using Clinic.Domain.Entities;
 using MediatR;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
 
 namespace Clinic.Application.Common.Behaviors;
 
@@ -13,7 +12,10 @@ public class AuditLoggingBehavior<TRequest, TResponse> : IPipelineBehavior<TRequ
     private readonly IApplicationDbContext _context;
     private readonly ICurrentUserService _currentUserService;
 
-    private static readonly string[] SensitiveFieldNames = { "password", "token", "secret" };
+    private static readonly string[] SensitiveFieldNames =
+    {
+        "password", "token", "secret", "medicalhistory", "notes", "comment", "email", "phonenumber"
+    };
 
     public AuditLoggingBehavior(IApplicationDbContext context, ICurrentUserService currentUserService)
     {
@@ -34,7 +36,10 @@ public class AuditLoggingBehavior<TRequest, TResponse> : IPipelineBehavior<TRequ
 
         try
         {
-            return await next(cancellationToken);
+            var response = await next(cancellationToken);
+            if (response is IResult result && !result.IsSuccess)
+                isSuccessful = false;
+            return response;
         }
         catch
         {
@@ -43,9 +48,7 @@ public class AuditLoggingBehavior<TRequest, TResponse> : IPipelineBehavior<TRequ
         }
         finally
         {
-            // بعد فشل الـ Command (مثل صراع الـ Slot الفريد) تفضل الكائنات متتبعة بإصدار مسموم،
-            // ولو حفظنا الـ Audit عليها هيحاول يعيد نفس الـ INSERT الفاشل → 500 بدل رسالة ودية.
-            // بنفضّي الـ ChangeTracker قبل ما نضيف سطر الـ Audit.
+            // Clear tracked entities so failed entity state from the handler never poisons audit saving.
             _context.ChangeTracker.Clear();
 
             var log = new AuditLog
@@ -60,11 +63,11 @@ public class AuditLoggingBehavior<TRequest, TResponse> : IPipelineBehavior<TRequ
 
             try
             {
-                await _context.SaveChangesAsync(cancellationToken);
+                await _context.SaveChangesAsync(CancellationToken.None);
             }
             catch
             {
-                // Audit logging يجب ألا يكسر مسار الطلب الأصلي أبدًا
+                // Audit logging must never break the primary request pipeline.
             }
         }
     }
@@ -72,8 +75,13 @@ public class AuditLoggingBehavior<TRequest, TResponse> : IPipelineBehavior<TRequ
     private static string SerializeSafely(TRequest request)
     {
         var jsonNode = JsonSerializer.SerializeToNode(request);
+        RedactNode(jsonNode);
+        return jsonNode?.ToJsonString() ?? string.Empty;
+    }
 
-        if (jsonNode is JsonObject jsonObject)
+    private static void RedactNode(JsonNode? node)
+    {
+        if (node is JsonObject jsonObject)
         {
             foreach (var property in jsonObject.ToList())
             {
@@ -82,9 +90,18 @@ public class AuditLoggingBehavior<TRequest, TResponse> : IPipelineBehavior<TRequ
                 {
                     jsonObject[property.Key] = "***REDACTED***";
                 }
+                else
+                {
+                    RedactNode(property.Value);
+                }
             }
         }
-
-        return jsonNode?.ToJsonString() ?? string.Empty;
+        else if (node is JsonArray jsonArray)
+        {
+            foreach (var item in jsonArray)
+            {
+                RedactNode(item);
+            }
+        }
     }
 }

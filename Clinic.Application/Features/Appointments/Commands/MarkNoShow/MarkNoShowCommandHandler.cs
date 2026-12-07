@@ -1,4 +1,4 @@
-using Clinic.Application.Common;
+﻿using Clinic.Application.Common;
 using Clinic.Application.Interfaces;
 using Clinic.Domain.Enums;
 using MediatR;
@@ -10,12 +10,14 @@ public class MarkNoShowCommandHandler : IRequestHandler<MarkNoShowCommand, Resul
 {
     private readonly IApplicationDbContext _context;
     private readonly ICurrentUserService _currentUserService;
+    private readonly ICacheService _cache;
 
     public MarkNoShowCommandHandler(
-        IApplicationDbContext context, ICurrentUserService currentUserService)
+        IApplicationDbContext context, ICurrentUserService currentUserService, ICacheService cache)
     {
         _context = context;
         _currentUserService = currentUserService;
+        _cache = cache;
     }
 
     public async Task<Result<bool>> Handle(
@@ -23,26 +25,26 @@ public class MarkNoShowCommandHandler : IRequestHandler<MarkNoShowCommand, Resul
     {
         var currentUserId = _currentUserService.UserId;
         if (string.IsNullOrEmpty(currentUserId))
-            return Result<bool>.Failure("Unauthorized.", ErrorType.Forbidden);
+            return Result<bool>.Failure(AppMessages.Unauthorized, ErrorType.Forbidden);
 
         var doctor = await _context.Doctors
             .FirstOrDefaultAsync(d => d.ApplicationUserId == currentUserId, cancellationToken);
 
         if (doctor is null)
-            return Result<bool>.Failure("Doctor profile not found.", ErrorType.NotFound);
+            return Result<bool>.Failure(AppMessages.DoctorProfileNotFound, ErrorType.NotFound);
 
         var appointment = await _context.Appointments
             .FirstOrDefaultAsync(a => a.Id == request.AppointmentId, cancellationToken);
 
         if (appointment is null)
-            return Result<bool>.Failure("Appointment not found.", ErrorType.NotFound);
+            return Result<bool>.Failure(AppMessages.AppointmentNotFound, ErrorType.NotFound);
 
         if (appointment.DoctorId != doctor.Id)
-            return Result<bool>.Failure("You can only update your own appointments.", ErrorType.Forbidden);
+            return Result<bool>.Failure(AppMessages.CanOnlyUpdateOwnAppointments, ErrorType.Forbidden);
 
         if (appointment.Status is AppointmentStatus.Completed or AppointmentStatus.Cancelled
             or AppointmentStatus.NoShow)
-            return Result<bool>.Failure("Cannot mark this appointment as no-show.", ErrorType.Conflict);
+            return Result<bool>.Failure(AppMessages.CannotMarkAsNoShow, ErrorType.Conflict);
 
         appointment.Status = AppointmentStatus.NoShow;
         try
@@ -51,9 +53,10 @@ public class MarkNoShowCommandHandler : IRequestHandler<MarkNoShowCommand, Resul
         }
         catch (DbUpdateConcurrencyException)
         {
-            return Result<bool>.Failure("This appointment was modified by another request. Please refresh and try again.", ErrorType.Conflict);
+            return Result<bool>.Failure(AppMessages.AppointmentModifiedConflict, ErrorType.Conflict);
         }
 
+        await _cache.RemoveAsync(CacheKeys.AvailableSlots(appointment.DoctorId, DateOnly.FromDateTime(appointment.AppointmentDateTime)), cancellationToken);
         return Result<bool>.Success(true);
     }
 }

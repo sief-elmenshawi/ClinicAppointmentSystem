@@ -12,6 +12,7 @@ public static class ResultExtensions
 
         return result.ErrorType switch
         {
+            ErrorType.Unauthorized => new UnauthorizedObjectResult(result.Error),
             ErrorType.NotFound => new NotFoundObjectResult(result.Error),
             ErrorType.Forbidden => new ObjectResult(result.Error) { StatusCode = StatusCodes.Status403Forbidden },
             ErrorType.Conflict => new ConflictObjectResult(result.Error),

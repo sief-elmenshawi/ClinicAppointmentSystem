@@ -9,7 +9,9 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.IdentityModel.Tokens;
+using StackExchange.Redis;
 using System.Text;
 
 namespace Clinic.Infrastructure;
@@ -19,8 +21,20 @@ public static class DependencyInjection
     public static IServiceCollection AddInfrastructureServices(
         this IServiceCollection services, IConfiguration configuration)
     {
-        services.AddDbContextPool<ApplicationDbContext>(options =>
-            options.UseSqlServer(configuration.GetConnectionString("DefaultConnection")));
+        var useInMemory = configuration.GetValue<bool>("UseInMemoryDatabase");
+        var disableHangfire = configuration.GetValue<bool>("DisableHangfire");
+        var connectionString = configuration.GetConnectionString("DefaultConnection");
+
+        if (useInMemory)
+        {
+            var dbName = configuration["InMemoryDatabaseName"] ?? "ClinicTestDb";
+            services.AddDbContextPool<ApplicationDbContext>(options => options.UseInMemoryDatabase(dbName));
+        }
+        else
+        {
+            services.AddDbContextPool<ApplicationDbContext>(options =>
+                options.UseSqlServer(connectionString));
+        }
 
         services.AddScoped<IApplicationDbContext>(provider =>
             provider.GetRequiredService<ApplicationDbContext>());
@@ -29,25 +43,43 @@ public static class DependencyInjection
         {
             options.Password.RequireNonAlphanumeric = false;
             options.Password.RequiredLength = 6;
-            // السماح بالأسماء العربية كـ Username (أسماء الدكاترة في الـ Seed)
-            options.User.AllowedUserNameCharacters = null;
+            options.User.AllowedUserNameCharacters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._@+";
+            options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(10);
+            options.Lockout.MaxFailedAccessAttempts = 5;
+            options.Lockout.AllowedForNewUsers = true;
         })
             .AddEntityFrameworkStores<ApplicationDbContext>()
             .AddDefaultTokenProviders();
 
-        services.AddHttpContextAccessor(); 
+        services.AddSingleton<IClinicClock, ClinicClock>();
+        services.AddHttpContextAccessor();
         services.AddScoped<ICurrentUserService, CurrentUserService>();
 
         services.AddScoped<IIdentityService, IdentityService>();
         services.AddScoped<IJwtTokenGenerator, JwtTokenGenerator>();
 
+        // Caching (Redis if configured, otherwise in-memory for local/dev)
+        var redisConnection = configuration.GetConnectionString("Redis") ?? configuration["Redis:Configuration"];
+        if (!string.IsNullOrWhiteSpace(redisConnection))
+        {
+            services.AddStackExchangeRedisCache(options =>
+            {
+                options.Configuration = redisConnection;
+                options.InstanceName = configuration["Redis:InstanceName"] ?? "clinic:";
+            });
+            services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect(redisConnection));
+        }
+        else
+        {
+            services.AddDistributedMemoryCache();
+        }
+        services.AddSingleton<ICacheService, CacheService>();
+
         // JWT Settings binding
-        var jwtSettings = configuration.GetSection("JwtSettings").Get<JwtSettings>()!;
+        var jwtSettings = configuration.GetSection("JwtSettings").Get<JwtSettings>()
+            ?? throw new InvalidOperationException("JwtSettings section is missing.");
         services.Configure<JwtSettings>(configuration.GetSection("JwtSettings"));
 
-        // Fail-fast: ممنوع تشغيل التطبيق بـ secret مفضوح/placeholder أو أقصر من 32 حرف.
-        // الـ secret الحقيقي لازم يتضبط برة الريبو: JwtSettings__Secret (Environment Variable)
-        // أو user-secrets وقت التطوير المحلي.
         ValidateJwtSecret(jwtSettings.Secret, IsDevelopment(configuration));
 
         // JWT Authentication
@@ -69,51 +101,71 @@ public static class DependencyInjection
                     IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSettings.Secret))
                 };
             });
-        services.AddHangfire(config => config
-        .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
-        .UseSimpleAssemblyNameTypeSerializer()
-        .UseRecommendedSerializerSettings()
-        .UseSqlServerStorage(configuration.GetConnectionString("DefaultConnection")));
 
-        services.AddHangfireServer();
+        if (!disableHangfire && !useInMemory)
+        {
+            services.AddHangfire(config => config
+                .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
+                .UseSimpleAssemblyNameTypeSerializer()
+                .UseRecommendedSerializerSettings()
+                .UseSqlServerStorage(connectionString));
+
+            services.AddHangfireServer();
+        }
+        else
+        {
+            // Keep Hangfire types resolvable in testing/in-memory scenarios.
+            services.AddSingleton<IRecurringJobManager>(_ => new NoopRecurringJobManager());
+        }
 
         services.AddScoped<IAppointmentCleanupService, AppointmentCleanupService>();
         services.AddScoped<IRefreshTokenCleanupService, RefreshTokenCleanupService>();
+        services.AddScoped<IOutboxProcessor, OutboxProcessor>();
         services.AddScoped<IEmailService, EmailService>();
         services.AddScoped<ISmsSender, SmsSender>();
-        services.AddHealthChecks()
-            .AddDbContextCheck<ApplicationDbContext>(name: "database");
+
+        var health = services.AddHealthChecks()
+            .AddDbContextCheck<ApplicationDbContext>(name: "database", tags: new[] { "ready" });
+
+        if (!string.IsNullOrWhiteSpace(redisConnection))
+        {
+            health.AddRedis(redisConnection, name: "redis", tags: new[] { "ready" });
+        }
 
         return services;
     }
 
-    private static void ValidateJwtSecret(string secret, bool isDevelopment)
+    private static void ValidateJwtSecret(string? secret, bool isDevelopment)
     {
-        var isKnownPlaceholder = string.IsNullOrEmpty(secret)
+        var isKnownPlaceholder = string.IsNullOrWhiteSpace(secret)
                                  || string.Equals(secret, "CHANGE_ME_IN_PRODUCTION", StringComparison.Ordinal)
-                                 || secret.Length < 32;
+                                 || secret!.Length < 32;
 
-        // أي بيئة غير الـ Development ممنوع فيها secret متسجل في الريبو نفسه — حتى لو طويل —
-        // لأن أي قيمة موجودة في appsettings.*.json المتسجلة = معروفة publicly.
-        // الـ dev secret بيحمل علامة "DevOnly" وبيتسمح بيها بس لما تكون فعلاً في Development.
-        if (!isDevelopment && secret.Contains("DevOnly", StringComparison.OrdinalIgnoreCase))
+        // Reject committed dev secret outside Development.
+        if (!isDevelopment && secret?.Contains("DevOnly", StringComparison.OrdinalIgnoreCase) == true)
             isKnownPlaceholder = true;
 
         if (isKnownPlaceholder)
         {
             throw new InvalidOperationException(
-                "JwtSettings:Secret لازم يكون 32+ حرف عشوائي وsecret جديد غير معروف publicly. " +
-                "في أي بيئة غير Development ممنوع استخدام أي secret متسجل في الريبو. " +
-                "اضبطه برة الريبو بـ Environment Variable: JwtSettings__Secret " +
-                "(أو dotnet user-secrets في التطوير المحلي).");
+                "JwtSettings:Secret must be at least 32 characters and must not be a committed placeholder. " +
+                "Set it via environment variable JwtSettings__Secret (or user-secrets in development).");
         }
     }
 
     private static bool IsDevelopment(IConfiguration configuration)
     {
-        var environment = configuration["environment"]
+        var environment = configuration["ASPNETCORE_ENVIRONMENT"]
+                          ?? configuration["DOTNET_ENVIRONMENT"]
                           ?? Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
                           ?? Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT");
         return string.Equals(environment, "Development", StringComparison.OrdinalIgnoreCase);
     }
+}
+
+internal sealed class NoopRecurringJobManager : IRecurringJobManager
+{
+    public void AddOrUpdate(string recurringJobId, Hangfire.Common.Job job, string cronExpression, RecurringJobOptions options) { }
+    public void Trigger(string recurringJobId) { }
+    public void RemoveIfExists(string recurringJobId) { }
 }

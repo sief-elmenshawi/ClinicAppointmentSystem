@@ -9,22 +9,24 @@ namespace Clinic.Application.Features.Doctors.Commands.AddUnavailability;
 public class AddUnavailabilityCommandHandler : IRequestHandler<AddUnavailabilityCommand, Result<int>>
 {
     private readonly IApplicationDbContext _context;
+    private readonly ICacheService _cache;
 
-    public AddUnavailabilityCommandHandler(IApplicationDbContext context)
+    public AddUnavailabilityCommandHandler(IApplicationDbContext context, ICacheService cache)
     {
         _context = context;
+        _cache = cache;
     }
 
     public async Task<Result<int>> Handle(AddUnavailabilityCommand request, CancellationToken cancellationToken)
     {
         var doctorExists = await _context.Doctors.AnyAsync(d => d.Id == request.DoctorId, cancellationToken);
         if (!doctorExists)
-            return Result<int>.Failure("Doctor not found.", ErrorType.NotFound);
+            return Result<int>.Failure(AppMessages.DoctorNotFound, ErrorType.NotFound);
 
         var alreadyExists = await _context.DoctorUnavailabilities
             .AnyAsync(u => u.DoctorId == request.DoctorId && u.Date == request.Date, cancellationToken);
         if (alreadyExists)
-            return Result<int>.Failure("This date is already marked as unavailable.", ErrorType.Conflict);
+            return Result<int>.Failure(AppMessages.UnavailabilityDateAlreadyExists, ErrorType.Conflict);
 
         var unavailability = new DoctorUnavailability
         {
@@ -35,6 +37,7 @@ public class AddUnavailabilityCommandHandler : IRequestHandler<AddUnavailability
 
         _context.DoctorUnavailabilities.Add(unavailability);
         await _context.SaveChangesAsync(cancellationToken);
+        await _cache.RemoveByPrefixAsync(CacheKeys.AvailableSlotsPrefix + request.DoctorId + ":", cancellationToken);
 
         return Result<int>.Success(unavailability.Id);
     }

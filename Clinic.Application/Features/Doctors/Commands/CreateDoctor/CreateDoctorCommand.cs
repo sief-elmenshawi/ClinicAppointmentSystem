@@ -10,4 +10,5 @@ public record CreateDoctorCommand : IRequest<Result<int>>
     public string Password { get; init; } = string.Empty;
     public int SpecializationId { get; init; }
     public decimal ConsultationFee { get; init; }
+    public string? PhoneNumber { get; init; }
 }

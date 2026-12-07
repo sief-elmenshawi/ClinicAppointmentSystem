@@ -1,4 +1,4 @@
-using Clinic.Application.Common;
+﻿using Clinic.Application.Common;
 using Clinic.Application.Interfaces;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -27,7 +27,7 @@ public class GetCurrentDoctorQueryHandler
             .FirstOrDefaultAsync(d => d.ApplicationUserId == userId, cancellationToken);
 
         if (doctor is null)
-            return Result<CurrentDoctorDto>.Failure("No doctor profile linked to this account.", ErrorType.NotFound);
+            return Result<CurrentDoctorDto>.Failure(AppMessages.NoDoctorProfileLinked, ErrorType.NotFound);
 
         return Result<CurrentDoctorDto>.Success(new CurrentDoctorDto(doctor.Id, doctor.FullName));
     }

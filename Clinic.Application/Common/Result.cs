@@ -3,12 +3,18 @@
 public enum ErrorType
 {
     BadRequest,
+    Unauthorized,
     NotFound,
     Forbidden,
     Conflict
 }
 
-public class Result<T>
+public interface IResult
+{
+    bool IsSuccess { get; }
+}
+
+public class Result<T> : IResult
 {
     public bool IsSuccess { get; }
     public T? Value { get; }

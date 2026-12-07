@@ -1,4 +1,4 @@
-using Clinic.Application.Common;
+﻿using Clinic.Application.Common;
 using Clinic.Application.Interfaces;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -18,6 +18,9 @@ public class GetAllDoctorsQueryHandler
     public async Task<Result<PagedResult<DoctorListItemDto>>> Handle(
         GetAllDoctorsQuery request, CancellationToken cancellationToken)
     {
+        var page = request.PageNumber <= 0 ? 1 : request.PageNumber;
+        var size = request.PageSize <= 0 ? 20 : Math.Min(request.PageSize, 100);
+
         var query = _context.Doctors.AsNoTracking()
             .Include(d => d.Specialization);
 
@@ -25,8 +28,8 @@ public class GetAllDoctorsQueryHandler
 
         var items = await query
             .OrderBy(d => d.FullName)
-            .Skip((request.PageNumber - 1) * request.PageSize)
-            .Take(request.PageSize)
+            .Skip((page - 1) * size)
+            .Take(size)
             .Select(d => new DoctorListItemDto(
                 d.Id, d.FullName, d.Specialization.Name, d.ConsultationFee))
             .ToListAsync(cancellationToken);
@@ -34,8 +37,8 @@ public class GetAllDoctorsQueryHandler
         var result = new PagedResult<DoctorListItemDto>
         {
             Items = items,
-            PageNumber = request.PageNumber,
-            PageSize = request.PageSize,
+            PageNumber = page,
+            PageSize = size,
             TotalCount = totalCount
         };
 

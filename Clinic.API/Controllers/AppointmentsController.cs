@@ -1,4 +1,5 @@
-﻿using Clinic.Application.Features.Appointments.Commands.CancelAppointment;
+﻿using Clinic.Application.Common;
+using Clinic.Application.Features.Appointments.Commands.CancelAppointment;
 using Clinic.Application.Features.Appointments.Commands.CompleteAppointment;
 using Clinic.Application.Features.Appointments.Commands.ConfirmAppointment;
 using Clinic.Application.Features.Appointments.Commands.CreateAppointment;
@@ -15,17 +16,10 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace Clinic.API.Controllers;
 
-[ApiController]
-[Route("api/[controller]")]
 [Authorize]
-public class AppointmentsController : ControllerBase
+public class AppointmentsController : ApiControllerBase
 {
-    private readonly IMediator _mediator;
-
-    public AppointmentsController(IMediator mediator)
-    {
-        _mediator = mediator;
-    }
+    public AppointmentsController(IMediator mediator) : base(mediator) { }
 
     [Authorize(Roles = "Admin")]
     [HttpGet]
@@ -38,15 +32,15 @@ public class AppointmentsController : ControllerBase
         [FromQuery] int pageNumber = 1,
         [FromQuery] int pageSize = 20)
     {
-        var result = await _mediator.Send(new GetAllAppointmentsQuery(
+        var result = await Mediator.Send(new GetAllAppointmentsQuery(
             fromDate, toDate, clinicId, doctorId, status, pageNumber, pageSize));
-        return Ok(result.Value);
+        return result.ToHttpResult();
     }
 
     [HttpPost]
     public async Task<IActionResult> Create(CreateAppointmentCommand command)
     {
-        var result = await _mediator.Send(command);
+        var result = await Mediator.Send(command);
         return result.ToHttpResult();
     }
 
@@ -55,16 +49,16 @@ public class AppointmentsController : ControllerBase
     public async Task<IActionResult> Complete(int id, CompleteAppointmentCommand command)
     {
         if (id != command.AppointmentId)
-            return BadRequest("Appointment ID mismatch.");
+            return BadRequest(AppMessages.AppointmentIdMismatch);
 
-        var result = await _mediator.Send(command);
+        var result = await Mediator.Send(command);
         return result.ToHttpActionResult();
     }
 
     [HttpDelete("{id}/cancel")]
     public async Task<IActionResult> Cancel(int id)
     {
-        var result = await _mediator.Send(new CancelAppointmentCommand(id));
+        var result = await Mediator.Send(new CancelAppointmentCommand(id));
         return result.ToHttpActionResult();
     }
 
@@ -72,16 +66,17 @@ public class AppointmentsController : ControllerBase
     public async Task<IActionResult> Reschedule(int id, RescheduleAppointmentCommand command)
     {
         if (id != command.AppointmentId)
-            return BadRequest("Appointment ID mismatch.");
+            return BadRequest(AppMessages.AppointmentIdMismatch);
 
-        var result = await _mediator.Send(command);
+        var result = await Mediator.Send(command);
         return result.ToHttpActionResult();
     }
+
     [Authorize(Roles = "Doctor")]
     [HttpPut("{id}/confirm")]
     public async Task<IActionResult> Confirm(int id)
     {
-        var result = await _mediator.Send(new ConfirmAppointmentCommand(id));
+        var result = await Mediator.Send(new ConfirmAppointmentCommand(id));
         return result.ToHttpActionResult();
     }
 
@@ -89,32 +84,35 @@ public class AppointmentsController : ControllerBase
     [HttpPut("{id}/no-show")]
     public async Task<IActionResult> MarkNoShow(int id)
     {
-        var result = await _mediator.Send(new MarkNoShowCommand(id));
+        var result = await Mediator.Send(new MarkNoShowCommand(id));
         return result.ToHttpActionResult();
     }
 
     [HttpGet("doctor/{doctorId}")]
     public async Task<IActionResult> GetDoctorAppointments(
-     int doctorId, [FromQuery] DateOnly? date,
-     [FromQuery] int pageNumber = 1, [FromQuery] int pageSize = 10)
+        int doctorId,
+        [FromQuery] DateOnly? date,
+        [FromQuery] int pageNumber = 1,
+        [FromQuery] int pageSize = 10)
     {
-        var result = await _mediator.Send(new GetDoctorAppointmentsQuery(doctorId, date, pageNumber, pageSize));
+        var result = await Mediator.Send(new GetDoctorAppointmentsQuery(doctorId, date, pageNumber, pageSize));
         return result.ToHttpResult();
     }
 
     [HttpGet("patient/{patientId}")]
     public async Task<IActionResult> GetPatientAppointments(int patientId)
     {
-        var result = await _mediator.Send(new GetPatientAppointmentsQuery(patientId));
+        var result = await Mediator.Send(new GetPatientAppointmentsQuery(patientId));
         return result.ToHttpResult();
     }
+
     [HttpPost("{id}/rate")]
     public async Task<IActionResult> Rate(int id, RateDoctorCommand command)
     {
         if (id != command.AppointmentId)
-            return BadRequest("Appointment ID mismatch.");
+            return BadRequest(AppMessages.AppointmentIdMismatch);
 
-        var result = await _mediator.Send(command);
+        var result = await Mediator.Send(command);
         return result.ToHttpResult();
     }
 }

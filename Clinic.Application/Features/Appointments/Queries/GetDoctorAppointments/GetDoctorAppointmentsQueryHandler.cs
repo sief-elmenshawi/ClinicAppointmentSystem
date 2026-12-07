@@ -21,6 +21,9 @@ public class GetDoctorAppointmentsQueryHandler
     public async Task<Result<PagedResult<AppointmentDto>>> Handle(
         GetDoctorAppointmentsQuery request, CancellationToken cancellationToken)
     {
+        var page = request.PageNumber <= 0 ? 1 : request.PageNumber;
+        var size = request.PageSize <= 0 ? 10 : Math.Min(request.PageSize, 100);
+
         if (!_currentUserService.IsInRole("Admin"))
         {
             var isOwner = await _context.Doctors
@@ -30,7 +33,7 @@ public class GetDoctorAppointmentsQueryHandler
 
             if (!isOwner)
                 return Result<PagedResult<AppointmentDto>>.Failure(
-                    "You are not authorized to view these appointments.", ErrorType.Forbidden);
+                    AppMessages.NotAuthorizedToViewAppointments, ErrorType.Forbidden);
         }
 
         var query = _context.Appointments
@@ -48,8 +51,8 @@ public class GetDoctorAppointmentsQueryHandler
 
         var items = await query
             .OrderBy(a => a.AppointmentDateTime)
-            .Skip((request.PageNumber - 1) * request.PageSize)
-            .Take(request.PageSize)
+            .Skip((page - 1) * size)
+            .Take(size)
             .Select(a => new AppointmentDto(
                 a.Id, a.Doctor.FullName, a.Patient.FullName,
                 a.AppointmentDateTime, a.Status, a.Notes))
@@ -58,8 +61,8 @@ public class GetDoctorAppointmentsQueryHandler
         var result = new PagedResult<AppointmentDto>
         {
             Items = items,
-            PageNumber = request.PageNumber,
-            PageSize = request.PageSize,
+            PageNumber = page,
+            PageSize = size,
             TotalCount = totalCount
         };
 

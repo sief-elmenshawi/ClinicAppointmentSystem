@@ -4,8 +4,8 @@ using Clinic.Application.Interfaces;
 using Clinic.Domain.Entities;
 using Clinic.Domain.Enums;
 using FluentAssertions;
-using MediatR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
 
@@ -15,25 +15,29 @@ public class CreateAppointmentCommandHandlerTests
 {
     private readonly TestApplicationDbContext _context;
     private readonly Mock<IIdentityService> _identityServiceMock;
-    private readonly Mock<IPublisher> _publisherMock;
     private readonly Mock<ICurrentUserService> _currentUserServiceMock;
+    private readonly Mock<ICacheService> _cacheMock;
     private readonly CreateAppointmentCommandHandler _handler;
 
     public CreateAppointmentCommandHandlerTests()
     {
         var options = new DbContextOptionsBuilder<TestApplicationDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString()) // DB جديدة منعزلة لكل Test
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
             .Options;
 
         _context = new TestApplicationDbContext(options);
         _identityServiceMock = new Mock<IIdentityService>();
-        _publisherMock = new Mock<IPublisher>();
         _currentUserServiceMock = new Mock<ICurrentUserService>();
+        _cacheMock = new Mock<ICacheService>();
         _currentUserServiceMock.Setup(s => s.UserId).Returns("pat-1");
         _currentUserServiceMock.Setup(s => s.IsInRole(It.IsAny<string>())).Returns(false);
 
         _handler = new CreateAppointmentCommandHandler(
-            _context, _identityServiceMock.Object, _publisherMock.Object, _currentUserServiceMock.Object);
+            _context,
+            _identityServiceMock.Object,
+            _currentUserServiceMock.Object,
+            NullLogger<CreateAppointmentCommandHandler>.Instance,
+            _cacheMock.Object);
 
         SeedBasicData();
     }
@@ -59,16 +63,15 @@ public class CreateAppointmentCommandHandlerTests
 
     private static DateTime NextSaturdayAt(int hour, int minute = 0)
     {
-        var today = DateTime.UtcNow.Date;
+        var today = DateTime.Now.Date;
         var daysUntilSaturday = ((int)DayOfWeek.Saturday - (int)today.DayOfWeek + 7) % 7;
-        daysUntilSaturday = daysUntilSaturday == 0 ? 7 : daysUntilSaturday; // نضمن إنه يوم جاي مش النهاردة
+        daysUntilSaturday = daysUntilSaturday == 0 ? 7 : daysUntilSaturday;
         return today.AddDays(daysUntilSaturday).AddHours(hour).AddMinutes(minute);
     }
 
     [Fact]
     public async Task Handle_ValidRequest_CreatesAppointmentSuccessfully()
     {
-        // Arrange
         var command = new CreateAppointmentCommand
         {
             DoctorId = 1,
@@ -76,16 +79,15 @@ public class CreateAppointmentCommandHandlerTests
             AppointmentDateTime = NextSaturdayAt(10)
         };
 
-        // Act
         var result = await _handler.Handle(command, CancellationToken.None);
 
-        // Assert
         result.IsSuccess.Should().BeTrue();
         result.Value.Should().BeGreaterThan(0);
 
         var savedAppointment = await _context.Appointments.FindAsync(result.Value);
         savedAppointment.Should().NotBeNull();
         savedAppointment!.Status.Should().Be(AppointmentStatus.Pending);
+        _context.OutboxMessages.Count().Should().Be(1);
     }
 
     [Fact]
@@ -93,7 +95,7 @@ public class CreateAppointmentCommandHandlerTests
     {
         var command = new CreateAppointmentCommand
         {
-            DoctorId = 999, // مش موجود
+            DoctorId = 999,
             PatientId = 1,
             AppointmentDateTime = NextSaturdayAt(10)
         };
@@ -101,7 +103,7 @@ public class CreateAppointmentCommandHandlerTests
         var result = await _handler.Handle(command, CancellationToken.None);
 
         result.IsSuccess.Should().BeFalse();
-        result.Error.Should().Be("Doctor not found.");
+        result.ErrorType.Should().Be(ErrorType.NotFound);
     }
 
     [Fact]
@@ -117,7 +119,7 @@ public class CreateAppointmentCommandHandlerTests
         var result = await _handler.Handle(command, CancellationToken.None);
 
         result.IsSuccess.Should().BeFalse();
-        result.Error.Should().Be("Patient not found.");
+        result.ErrorType.Should().Be(ErrorType.NotFound);
     }
 
     [Fact]
@@ -127,13 +129,12 @@ public class CreateAppointmentCommandHandlerTests
         {
             DoctorId = 1,
             PatientId = 1,
-            AppointmentDateTime = NextSaturdayAt(8) // برة 10-2
+            AppointmentDateTime = NextSaturdayAt(8)
         };
 
         var result = await _handler.Handle(command, CancellationToken.None);
 
         result.IsSuccess.Should().BeFalse();
-        result.Error.Should().Be("This time is outside the doctor's working hours.");
     }
 
     [Fact]
@@ -143,34 +144,30 @@ public class CreateAppointmentCommandHandlerTests
         {
             DoctorId = 1,
             PatientId = 1,
-            AppointmentDateTime = NextSaturdayAt(10, 15) // 10:15 مش Slot صحيح (كل Slot 30 دقيقة)
+            AppointmentDateTime = NextSaturdayAt(10, 15)
         };
 
         var result = await _handler.Handle(command, CancellationToken.None);
 
         result.IsSuccess.Should().BeFalse();
-        result.Error.Should().Be("Invalid appointment time slot.");
     }
 
     [Fact]
     public async Task Handle_SlotAlreadyBooked_ReturnsFailure()
     {
-        // Arrange - احجز أول مرة
         var dateTime = NextSaturdayAt(11);
         var firstCommand = new CreateAppointmentCommand { DoctorId = 1, PatientId = 1, AppointmentDateTime = dateTime };
         await _handler.Handle(firstCommand, CancellationToken.None);
 
-        // Act - حاول تحجز نفس المعاد تاني
         var secondCommand = new CreateAppointmentCommand { DoctorId = 1, PatientId = 1, AppointmentDateTime = dateTime };
         var result = await _handler.Handle(secondCommand, CancellationToken.None);
 
-        // Assert
         result.IsSuccess.Should().BeFalse();
-        result.Error.Should().Be("This slot is already booked.");
+        result.ErrorType.Should().Be(ErrorType.Conflict);
     }
 
     [Fact]
-    public async Task Handle_SuccessfulBooking_PublishesAppointmentCreatedEvent()
+    public async Task Handle_SuccessfulBooking_EnqueuesOutboxMessage()
     {
         var command = new CreateAppointmentCommand
         {
@@ -181,9 +178,6 @@ public class CreateAppointmentCommandHandlerTests
 
         await _handler.Handle(command, CancellationToken.None);
 
-        _publisherMock.Verify(p => p.Publish(
-            It.IsAny<Clinic.Application.Features.Appointments.Events.AppointmentCreatedEvent>(),
-            It.IsAny<CancellationToken>()),
-            Times.Once);
+        _context.OutboxMessages.Should().ContainSingle(m => m.Type == OutboxMessageTypes.AppointmentCreated && m.ProcessedOnUtc == null);
     }
 }

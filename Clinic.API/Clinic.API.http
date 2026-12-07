@@ -1,6 +1,11 @@
 @Clinic.API_HostAddress = http://localhost:5136
 
-GET {{Clinic.API_HostAddress}}/weatherforecast/
+GET {{Clinic.API_HostAddress}}/health/live
+Accept: application/json
+
+###
+
+GET {{Clinic.API_HostAddress}}/api/clinics
 Accept: application/json
 
 ###
