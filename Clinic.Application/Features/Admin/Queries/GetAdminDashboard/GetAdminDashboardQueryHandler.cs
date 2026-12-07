@@ -56,7 +56,6 @@ public class GetAdminDashboardQueryHandler
             .SumAsync(cancellationToken);
 
         var clinicsCount = await _context.Departments.CountAsync(cancellationToken);
-        var doctorsCount = await _context.Doctors.CountAsync(cancellationToken);
         var patientsCount = await _context.Patients.CountAsync(cancellationToken);
 
         var waitingList = await _context.Appointments
@@ -80,6 +79,7 @@ public class GetAdminDashboardQueryHandler
             .Include(d => d.Specialization)
             .ToListAsync(cancellationToken);
 
+        var doctorsCount = doctors.Count;
         var doctorsToday = await _doctorDayService.ComputeAsync(doctors, date, cancellationToken);
 
         var working = doctorsToday.Count(s => s.Status == "Working");

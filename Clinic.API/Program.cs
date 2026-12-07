@@ -284,7 +284,7 @@ try
         var recurringJobManager = jobScope.ServiceProvider.GetRequiredService<IRecurringJobManager>();
         recurringJobManager.AddOrUpdate<IAppointmentCleanupService>(
             "cancel-stale-appointments",
-            service => service.CancelStalePendingAppointmentsAsync(),
+            service => service.CancelStalePendingAppointmentsAsync(CancellationToken.None),
             Cron.Hourly);
 
         recurringJobManager.AddOrUpdate<IAppointmentReminderService>(

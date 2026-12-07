@@ -9,6 +9,8 @@ public interface IIdentityService
         string email, string password);
 
     Task<string?> GetUserEmailAsync(string userId);
+    Task<Dictionary<string, string?>> GetUserEmailsByIdsAsync(
+        IEnumerable<string> userIds, CancellationToken cancellationToken = default);
     Task<IList<string>> GetRolesByUserIdAsync(string userId);
     Task DeleteUserAsync(string userId);
     Task DeactivateUserAsync(string userId);

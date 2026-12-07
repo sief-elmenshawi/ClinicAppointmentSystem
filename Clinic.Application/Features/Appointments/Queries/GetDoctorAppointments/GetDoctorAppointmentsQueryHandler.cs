@@ -21,8 +21,7 @@ public class GetDoctorAppointmentsQueryHandler
     public async Task<Result<PagedResult<AppointmentDto>>> Handle(
         GetDoctorAppointmentsQuery request, CancellationToken cancellationToken)
     {
-        var page = request.PageNumber <= 0 ? 1 : request.PageNumber;
-        var size = request.PageSize <= 0 ? 10 : Math.Min(request.PageSize, 100);
+        var (page, size) = PaginationHelper.Normalize(request.PageNumber, request.PageSize, defaultSize: 10);
 
         if (!_currentUserService.IsInRole("Admin"))
         {

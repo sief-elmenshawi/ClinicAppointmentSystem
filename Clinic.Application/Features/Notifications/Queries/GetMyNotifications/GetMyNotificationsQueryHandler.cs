@@ -21,39 +21,15 @@ public class GetMyNotificationsQueryHandler
     public async Task<Result<NotificationsResultDto>> Handle(
         GetMyNotificationsQuery request, CancellationToken cancellationToken)
     {
-        var currentUserId = _currentUserService.UserId;
-        if (string.IsNullOrEmpty(currentUserId))
-            return Result<NotificationsResultDto>.Failure(AppMessages.Unauthorized, ErrorType.Forbidden);
+        var recipient = await NotificationRecipientHelper.ResolveRecipientAsync(
+            _context, _currentUserService, cancellationToken);
+        if (!recipient.IsSuccess)
+            return Result<NotificationsResultDto>.Failure(recipient.Error!, recipient.ErrorType);
 
-        IQueryable<Domain.Entities.Notification>? query = null;
-
-        if (_currentUserService.IsInRole("Doctor") || !_currentUserService.IsInRole("Patient"))
-        {
-            var doctor = await _context.Doctors
-                .AsNoTracking()
-                .FirstOrDefaultAsync(d => d.ApplicationUserId == currentUserId, cancellationToken);
-
-            if (doctor is not null)
-                query = _context.Notifications.AsNoTracking().Where(n => n.DoctorId == doctor.Id);
-        }
-
-        if (query is null)
-        {
-            var patient = await _context.Patients
-                .AsNoTracking()
-                .FirstOrDefaultAsync(p => p.ApplicationUserId == currentUserId, cancellationToken);
-
-            if (patient is not null)
-                query = _context.Notifications.AsNoTracking().Where(n => n.PatientId == patient.Id);
-        }
-
-        if (query is null)
-        {
-            var message = _currentUserService.IsInRole("Patient")
-                ? AppMessages.NoPatientProfileLinked
-                : AppMessages.DoctorProfileNotFound;
-            return Result<NotificationsResultDto>.Failure(message, ErrorType.NotFound);
-        }
+        var (doctorId, patientId) = recipient.Value;
+        var query = _context.Notifications
+            .AsNoTracking()
+            .Where(n => doctorId != null ? n.DoctorId == doctorId : n.PatientId == patientId);
 
         var items = await query
             .OrderByDescending(n => n.CreatedAt)

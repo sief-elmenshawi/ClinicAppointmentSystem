@@ -2,6 +2,7 @@
 using Clinic.Application.Interfaces;
 using Clinic.Infrastructure.Identity;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 
 namespace Clinic.Infrastructure.Services;
@@ -72,6 +73,23 @@ public class IdentityService : IIdentityService
     {
         var user = await _userManager.FindByIdAsync(userId);
         return user?.Email;
+    }
+
+    public async Task<Dictionary<string, string?>> GetUserEmailsByIdsAsync(
+        IEnumerable<string> userIds, CancellationToken cancellationToken = default)
+    {
+        var ids = userIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct()
+            .ToList();
+
+        if (ids.Count == 0)
+            return new Dictionary<string, string?>();
+
+        return await _userManager.Users
+            .AsNoTracking()
+            .Where(u => ids.Contains(u.Id))
+            .ToDictionaryAsync(u => u.Id, u => u.Email, cancellationToken);
     }
 
     public async Task<IList<string>> GetRolesByUserIdAsync(string userId)

@@ -20,8 +20,7 @@ public class GetDoctorsBySpecializationQueryHandler
     public async Task<Result<PagedResult<DoctorDto>>> Handle(
         GetDoctorsBySpecializationQuery request, CancellationToken cancellationToken)
     {
-        var page = request.PageNumber <= 0 ? 1 : request.PageNumber;
-        var size = request.PageSize <= 0 ? 20 : Math.Min(request.PageSize, 100);
+        var (page, size) = PaginationHelper.Normalize(request.PageNumber, request.PageSize);
         var key = CacheKeys.DoctorsBySpecialization(request.SpecializationId, page, size);
 
         var cached = await _cache.GetAsync<PagedResult<DoctorDto>>(key, cancellationToken);

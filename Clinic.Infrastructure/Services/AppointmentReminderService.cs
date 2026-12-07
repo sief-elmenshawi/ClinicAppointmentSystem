@@ -35,34 +35,43 @@ public class AppointmentReminderService : IAppointmentReminderService
         var utcNow = _clock.UtcNow;
 
         var dueAppointments = await _context.Appointments
-            .Include(a => a.Doctor)
-            .Include(a => a.Patient)
             .Where(a => a.Status == AppointmentStatus.Confirmed
                         && a.ReminderSentAtUtc == null
                         && a.AppointmentDateTime > now
                         && a.AppointmentDateTime <= windowEnd)
+            .OrderBy(a => a.AppointmentDateTime)
             .Take(100)
+            .Select(a => new
+            {
+                Appointment = a,
+                DoctorName = a.Doctor.FullName,
+                PatientName = a.Patient.FullName,
+                PatientUserId = a.Patient.ApplicationUserId
+            })
             .ToListAsync(cancellationToken);
 
         if (dueAppointments.Count == 0)
             return;
 
-        foreach (var appt in dueAppointments)
+        var emailsByUserId = await _identityService.GetUserEmailsByIdsAsync(
+            dueAppointments.Select(x => x.PatientUserId), cancellationToken);
+
+        foreach (var item in dueAppointments)
         {
-            var email = await _identityService.GetUserEmailAsync(appt.Patient.ApplicationUserId);
-            appt.ReminderSentAtUtc = utcNow;
+            emailsByUserId.TryGetValue(item.PatientUserId, out var email);
+            item.Appointment.ReminderSentAtUtc = utcNow;
 
             _context.OutboxMessages.Add(new OutboxMessage
             {
                 Type = OutboxMessageTypes.AppointmentReminder,
                 Payload = JsonSerializer.Serialize(new AppointmentReminderOutbox(
-                    appt.Id,
-                    appt.DoctorId,
-                    appt.PatientId,
-                    appt.Doctor.FullName,
-                    appt.Patient.FullName,
+                    item.Appointment.Id,
+                    item.Appointment.DoctorId,
+                    item.Appointment.PatientId,
+                    item.DoctorName,
+                    item.PatientName,
                     email,
-                    appt.AppointmentDateTime))
+                    item.Appointment.AppointmentDateTime))
             });
         }
 

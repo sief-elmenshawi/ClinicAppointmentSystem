@@ -18,8 +18,7 @@ public class GetOutboxDeadLettersQueryHandler
     public async Task<Result<PagedResult<OutboxDeadLetterDto>>> Handle(
         GetOutboxDeadLettersQuery request, CancellationToken cancellationToken)
     {
-        var page = request.PageNumber <= 0 ? 1 : request.PageNumber;
-        var size = request.PageSize <= 0 ? 20 : Math.Min(request.PageSize, 100);
+        var (page, size) = PaginationHelper.Normalize(request.PageNumber, request.PageSize);
 
         var query = _context.OutboxMessages
             .AsNoTracking()

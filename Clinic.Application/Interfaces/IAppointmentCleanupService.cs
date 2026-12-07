@@ -2,5 +2,5 @@
 
 public interface IAppointmentCleanupService
 {
-    Task CancelStalePendingAppointmentsAsync();
+    Task CancelStalePendingAppointmentsAsync(CancellationToken cancellationToken = default);
 }

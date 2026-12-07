@@ -1,6 +1,5 @@
 using Clinic.Application.Common;
 using Clinic.Application.Interfaces;
-using Clinic.Domain.Entities;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 
@@ -23,45 +22,45 @@ public class GetClinicDayQueryHandler : IRequestHandler<GetClinicDayQuery, Resul
     {
         var departments = await _context.Departments
             .AsNoTracking()
-            .Include(d => d.Specializations)
-            .ThenInclude(s => s.Doctors)
             .Where(d => request.ClinicId == null || d.Id == request.ClinicId)
-            .Where(d => request.SpecializationId == null
-                        || d.Specializations.Any(s => s.Id == request.SpecializationId))
             .OrderBy(d => d.Id)
+            .Select(d => new { d.Id, d.Name })
             .ToListAsync(cancellationToken);
 
         if (departments.Count == 0)
             return Result<List<ClinicDayDto>>.Success(new List<ClinicDayDto>());
 
-        // حدد الأطباء لكل قسم مع تطبيق فلتر التخصص بسرعة في الذاكرة
-        var doctorsByDepartment = new List<(Department Department, List<Doctor> Doctors)>();
-        var allDoctors = new List<Doctor>();
+        var doctorsQuery = _context.Doctors
+            .AsNoTracking()
+            .Include(d => d.Specialization)
+            .AsQueryable();
 
-        foreach (var department in departments)
-        {
-            var doctors = department.Specializations
-                .SelectMany(s => s.Doctors)
-                .Where(d => request.SpecializationId == null || d.SpecializationId == request.SpecializationId)
-                .Distinct()
-                .ToList();
+        if (request.ClinicId is int clinicId)
+            doctorsQuery = doctorsQuery.Where(d => d.Specialization.DepartmentId == clinicId);
 
-            if (doctors.Count == 0)
-                continue;
+        if (request.SpecializationId is int specId)
+            doctorsQuery = doctorsQuery.Where(d => d.SpecializationId == specId);
 
-            doctorsByDepartment.Add((department, doctors));
-            allDoctors.AddRange(doctors);
-        }
+        var doctors = await doctorsQuery
+            .OrderBy(d => d.FullName)
+            .ToListAsync(cancellationToken);
 
-        // احسب حالة كل الأطباء في الـ Day في جولة واحدة بدل جولة لكل قسم
-        var statuses = await _doctorDayService.ComputeAsync(allDoctors, request.Date, cancellationToken);
+        if (doctors.Count == 0)
+            return Result<List<ClinicDayDto>>.Success(new List<ClinicDayDto>());
+
+        var doctorsByDeptId = doctors
+            .GroupBy(d => d.Specialization.DepartmentId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var statuses = await _doctorDayService.ComputeAsync(doctors, request.Date, cancellationToken);
         var statusByDoctorId = statuses.ToDictionary(s => s.DoctorId);
 
-        var result = doctorsByDepartment
-            .Select(group => new ClinicDayDto(
-                group.Department.Id,
-                group.Department.Name,
-                group.Doctors
+        var result = departments
+            .Where(dept => doctorsByDeptId.ContainsKey(dept.Id))
+            .Select(dept => new ClinicDayDto(
+                dept.Id,
+                dept.Name,
+                doctorsByDeptId[dept.Id]
                     .Select(d => statusByDoctorId.TryGetValue(d.Id, out var status) ? status : null)
                     .Where(s => s is not null)
                     .ToList()!))

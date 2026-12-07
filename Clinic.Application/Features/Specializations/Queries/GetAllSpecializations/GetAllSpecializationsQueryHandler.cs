@@ -20,8 +20,7 @@ public class GetAllSpecializationsQueryHandler
     public async Task<Result<PagedResult<SpecializationDto>>> Handle(
         GetAllSpecializationsQuery request, CancellationToken cancellationToken)
     {
-        var page = request.PageNumber <= 0 ? 1 : request.PageNumber;
-        var size = request.PageSize <= 0 ? 10 : Math.Min(request.PageSize, 100);
+        var (page, size) = PaginationHelper.Normalize(request.PageNumber, request.PageSize, defaultSize: 10);
         var key = CacheKeys.Specializations(page, size);
 
         var cached = await _cache.GetAsync<PagedResult<SpecializationDto>>(key, cancellationToken);

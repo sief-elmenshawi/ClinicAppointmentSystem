@@ -134,9 +134,11 @@ public class RelationalDbTests
 
         var cache = new Mock<ICacheService>();
         var identity = new Mock<IIdentityService>();
-        identity.Setup(i => i.GetUserEmailAsync("pat-ent")).ReturnsAsync("ent@test.com");
+        identity.Setup(i => i.GetUserEmailsByIdsAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<string, string?> { ["pat-ent"] = "ent@test.com" });
         var apptCleanup = new AppointmentCleanupService(db, identity.Object, clock.Object, cache.Object, NullLogger<AppointmentCleanupService>.Instance);
         await apptCleanup.CancelStalePendingAppointmentsAsync();
+        identity.Verify(i => i.GetUserEmailsByIdsAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()), Times.Once);
 
         var appts = await db.Appointments.AsNoTracking().OrderBy(a => a.AppointmentDateTime).ToListAsync();
         appts[0].Status.Should().Be(AppointmentStatus.Cancelled);
@@ -227,10 +229,12 @@ public class RelationalDbTests
         await db.SaveChangesAsync();
 
         var identity = new Mock<IIdentityService>();
-        identity.Setup(i => i.GetUserEmailAsync("pat-n")).ReturnsAsync("patn@test.com");
+        identity.Setup(i => i.GetUserEmailsByIdsAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<string, string?> { ["pat-n"] = "patn@test.com" });
 
         var reminderSvc = new AppointmentReminderService(db, identity.Object, clock.Object, NullLogger<AppointmentReminderService>.Instance);
         await reminderSvc.SendUpcomingAppointmentRemindersAsync();
+        identity.Verify(i => i.GetUserEmailsByIdsAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()), Times.Once);
 
         // Only the confirmed appointment within 24h gets queued.
         (await db.OutboxMessages.CountAsync(m => m.Type == OutboxMessageTypes.AppointmentReminder)).Should().Be(1);

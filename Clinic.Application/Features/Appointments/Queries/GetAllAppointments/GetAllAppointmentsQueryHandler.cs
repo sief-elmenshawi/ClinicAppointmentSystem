@@ -19,8 +19,7 @@ public class GetAllAppointmentsQueryHandler
     public async Task<Result<PagedResult<AppointmentDto>>> Handle(
         GetAllAppointmentsQuery request, CancellationToken cancellationToken)
     {
-        var page = request.PageNumber <= 0 ? 1 : request.PageNumber;
-        var size = request.PageSize <= 0 ? 20 : Math.Min(request.PageSize, 100);
+        var (page, size) = PaginationHelper.Normalize(request.PageNumber, request.PageSize);
 
         var query = _context.Appointments.AsNoTracking();
 

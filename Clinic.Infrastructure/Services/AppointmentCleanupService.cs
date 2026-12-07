@@ -31,7 +31,7 @@ public class AppointmentCleanupService : IAppointmentCleanupService
         _logger = logger;
     }
 
-    public async Task CancelStalePendingAppointmentsAsync()
+    public async Task CancelStalePendingAppointmentsAsync(CancellationToken cancellationToken = default)
     {
         var now = _clock.Now;
 
@@ -48,7 +48,7 @@ public class AppointmentCleanupService : IAppointmentCleanupService
                 PatientUserId = a.Patient.ApplicationUserId,
                 a.AppointmentDateTime
             })
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         if (staleSlots.Count == 0)
             return;
@@ -59,27 +59,30 @@ public class AppointmentCleanupService : IAppointmentCleanupService
             cancelled = await _context.Appointments
                 .IgnoreQueryFilters()
                 .Where(a => a.Status == AppointmentStatus.Pending && a.AppointmentDateTime <= now)
-                .ExecuteUpdateAsync(s => s.SetProperty(a => a.Status, AppointmentStatus.Cancelled));
+                .ExecuteUpdateAsync(
+                    s => s.SetProperty(a => a.Status, AppointmentStatus.Cancelled),
+                    cancellationToken);
         }
         else
         {
             var stale = await _context.Appointments
                 .Where(a => a.Status == AppointmentStatus.Pending && a.AppointmentDateTime <= now)
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
             foreach (var appt in stale)
                 appt.Status = AppointmentStatus.Cancelled;
             cancelled = stale.Count;
             if (cancelled > 0)
-                await _context.SaveChangesAsync();
+                await _context.SaveChangesAsync(cancellationToken);
         }
 
         if (cancelled > 0)
         {
+            var emailsByUserId = await _identityService.GetUserEmailsByIdsAsync(
+                staleSlots.Select(s => s.PatientUserId), cancellationToken);
+
             foreach (var item in staleSlots)
             {
-                var email = string.IsNullOrWhiteSpace(item.PatientUserId)
-                    ? null
-                    : await _identityService.GetUserEmailAsync(item.PatientUserId);
+                emailsByUserId.TryGetValue(item.PatientUserId, out var email);
 
                 _context.OutboxMessages.Add(new OutboxMessage
                 {
@@ -95,14 +98,12 @@ public class AppointmentCleanupService : IAppointmentCleanupService
                         "Expired unconfirmed appointment"))
                 });
             }
-            await _context.SaveChangesAsync();
+            await _context.SaveChangesAsync(cancellationToken);
 
-            foreach (var key in staleSlots
+            var cacheKeys = staleSlots
                 .Select(x => CacheKeys.AvailableSlots(x.DoctorId, DateOnly.FromDateTime(x.AppointmentDateTime)))
-                .Distinct())
-            {
-                await _cache.RemoveAsync(key);
-            }
+                .Distinct();
+            await Task.WhenAll(cacheKeys.Select(key => _cache.RemoveAsync(key, cancellationToken)));
 
             _logger.LogInformation("Cancelled {Count} stale pending appointments", cancelled);
         }

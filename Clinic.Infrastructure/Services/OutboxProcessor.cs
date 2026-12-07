@@ -66,11 +66,23 @@ public class OutboxProcessor : IOutboxProcessor
         if (messages.Count == 0)
             return;
 
+        var batchContext = await BuildBatchContextAsync(messages, cancellationToken);
+        var realtimeDispatches = new List<(string UserId, Notification Notification)>();
+
         foreach (var message in messages)
         {
+            var pendingNotifications = new List<(Notification Notification, string? TargetUserId)>();
             try
             {
-                await DispatchAsync(message, cancellationToken);
+                await DispatchAsync(message, batchContext, pendingNotifications, cancellationToken);
+
+                foreach (var (notification, targetUserId) in pendingNotifications)
+                {
+                    _db.Notifications.Add(notification);
+                    if (!string.IsNullOrWhiteSpace(targetUserId))
+                        realtimeDispatches.Add((targetUserId, notification));
+                }
+
                 message.ProcessedOnUtc = _clock.UtcNow;
                 message.Error = null;
                 ClinicMetrics.OutboxMessagesProcessed.Add(1);
@@ -86,26 +98,157 @@ public class OutboxProcessor : IOutboxProcessor
         }
 
         await _db.SaveChangesAsync(cancellationToken);
+
+        if (_realtime is not null)
+        {
+            foreach (var (userId, notification) in realtimeDispatches)
+            {
+                await _realtime.NotifyUserAsync(userId, "NotificationReceived", new
+                {
+                    notification.Id,
+                    notification.Type,
+                    notification.Message,
+                    notification.AppointmentId,
+                    notification.CreatedAt
+                }, cancellationToken);
+            }
+        }
     }
 
-    private async Task DispatchAsync(OutboxMessage message, CancellationToken cancellationToken)
+    private async Task<BatchContext> BuildBatchContextAsync(
+        List<OutboxMessage> messages, CancellationToken cancellationToken)
+    {
+        var doctorIds = new HashSet<int>();
+        var patientIds = new HashSet<int>();
+        var confirmedApptIds = new HashSet<int>();
+        var appointmentIds = new HashSet<int>();
+        var parsedPayloads = new Dictionary<Guid, object>();
+
+        foreach (var message in messages)
+        {
+            try
+            {
+                switch (message.Type)
+                {
+                    case OutboxMessageTypes.AppointmentCreated:
+                    {
+                        var p = Deserialize<AppointmentCreatedOutbox>(message.Payload);
+                        parsedPayloads[message.Id] = p;
+                        doctorIds.Add(p.DoctorId);
+                        if (p.AppointmentId > 0) appointmentIds.Add(p.AppointmentId);
+                        break;
+                    }
+                    case OutboxMessageTypes.AppointmentConfirmed:
+                    {
+                        var p = Deserialize<AppointmentConfirmedOutbox>(message.Payload);
+                        parsedPayloads[message.Id] = p;
+                        if (p.AppointmentId > 0)
+                        {
+                            confirmedApptIds.Add(p.AppointmentId);
+                            appointmentIds.Add(p.AppointmentId);
+                        }
+                        break;
+                    }
+                    case OutboxMessageTypes.AppointmentRescheduled:
+                    {
+                        var p = Deserialize<AppointmentRescheduledOutbox>(message.Payload);
+                        parsedPayloads[message.Id] = p;
+                        doctorIds.Add(p.DoctorId);
+                        if (p.AppointmentId > 0) appointmentIds.Add(p.AppointmentId);
+                        break;
+                    }
+                    case OutboxMessageTypes.AppointmentCancelled:
+                    {
+                        var p = Deserialize<AppointmentCancelledOutbox>(message.Payload);
+                        parsedPayloads[message.Id] = p;
+                        doctorIds.Add(p.DoctorId);
+                        patientIds.Add(p.PatientId);
+                        if (p.AppointmentId > 0) appointmentIds.Add(p.AppointmentId);
+                        break;
+                    }
+                    case OutboxMessageTypes.AppointmentReminder:
+                    {
+                        var p = Deserialize<AppointmentReminderOutbox>(message.Payload);
+                        parsedPayloads[message.Id] = p;
+                        patientIds.Add(p.PatientId);
+                        if (p.AppointmentId > 0) appointmentIds.Add(p.AppointmentId);
+                        break;
+                    }
+                    case OutboxMessageTypes.SendDoctorSms:
+                        parsedPayloads[message.Id] = Deserialize<SendDoctorSmsOutbox>(message.Payload);
+                        break;
+                    case OutboxMessageTypes.EmailVerification:
+                        parsedPayloads[message.Id] = Deserialize<EmailVerificationOutbox>(message.Payload);
+                        break;
+                    case OutboxMessageTypes.PasswordReset:
+                        parsedPayloads[message.Id] = Deserialize<PasswordResetOutbox>(message.Payload);
+                        break;
+                }
+            }
+            catch
+            {
+                // Invalid JSON will be caught and recorded in DispatchAsync per message.
+            }
+        }
+
+        var confirmedAppointments = confirmedApptIds.Count > 0
+            ? await _db.Appointments
+                .AsNoTracking()
+                .Where(a => confirmedApptIds.Contains(a.Id))
+                .Select(a => new { a.Id, a.PatientId, PatientUserId = a.Patient.ApplicationUserId })
+                .ToDictionaryAsync(a => a.Id, a => (a.PatientId, a.PatientUserId), cancellationToken)
+            : new Dictionary<int, (int PatientId, string PatientUserId)>();
+
+        foreach (var entry in confirmedAppointments.Values)
+            patientIds.Add(entry.PatientId);
+
+        var doctors = doctorIds.Count > 0
+            ? await _db.Doctors
+                .AsNoTracking()
+                .Where(d => doctorIds.Contains(d.Id))
+                .Select(d => new DoctorInfo(d.Id, d.ApplicationUserId, d.PhoneNumber))
+                .ToDictionaryAsync(d => d.Id, cancellationToken)
+            : new Dictionary<int, DoctorInfo>();
+
+        var patients = patientIds.Count > 0
+            ? await _db.Patients
+                .AsNoTracking()
+                .Where(p => patientIds.Contains(p.Id))
+                .Select(p => new { p.Id, p.ApplicationUserId })
+                .ToDictionaryAsync(p => p.Id, p => p.ApplicationUserId, cancellationToken)
+            : new Dictionary<int, string>();
+
+        var existingKeys = appointmentIds.Count > 0
+            ? (await _db.Notifications
+                .AsNoTracking()
+                .Where(n => n.AppointmentId != null && appointmentIds.Contains(n.AppointmentId.Value))
+                .Select(n => new NotificationKey(n.DoctorId, n.PatientId, n.AppointmentId, n.Type))
+                .ToListAsync(cancellationToken))
+                .ToHashSet()
+            : new HashSet<NotificationKey>();
+
+        return new BatchContext(parsedPayloads, doctors, patients, confirmedAppointments, existingKeys);
+    }
+
+    private async Task DispatchAsync(
+        OutboxMessage message,
+        BatchContext ctx,
+        List<(Notification Notification, string? TargetUserId)> pendingNotifications,
+        CancellationToken cancellationToken)
     {
         switch (message.Type)
         {
             case OutboxMessageTypes.AppointmentCreated:
             {
-                var payload = JsonSerializer.Deserialize<AppointmentCreatedOutbox>(message.Payload)
-                    ?? throw new InvalidOperationException("Invalid AppointmentCreated outbox payload.");
-
-                var doctor = await _db.Doctors.AsNoTracking()
-                    .FirstOrDefaultAsync(d => d.Id == payload.DoctorId, cancellationToken);
-
-                if (doctor is not null)
+                var payload = ctx.GetPayload<AppointmentCreatedOutbox>(message);
+                if (ctx.Doctors.TryGetValue(payload.DoctorId, out var doctor))
                 {
                     int? apptId = payload.AppointmentId == 0 ? null : payload.AppointmentId;
-                    var text = $"New appointment: {payload.PatientName} on {payload.AppointmentDateTime:g}";
-                    await EnsureDoctorNotificationAsync(
-                        doctor.Id, doctor.ApplicationUserId, apptId, "NewBooking", text, cancellationToken);
+                    StageNotification(
+                        ctx, pendingNotifications,
+                        doctorId: doctor.Id, patientId: null, targetUserId: doctor.UserId,
+                        appointmentId: apptId, type: "NewBooking",
+                        text: $"New appointment: {payload.PatientName} on {payload.AppointmentDateTime:g}");
 
                     if (!string.IsNullOrWhiteSpace(doctor.PhoneNumber))
                     {
@@ -136,28 +279,20 @@ public class OutboxProcessor : IOutboxProcessor
             }
             case OutboxMessageTypes.SendDoctorSms:
             {
-                var payload = JsonSerializer.Deserialize<SendDoctorSmsOutbox>(message.Payload)
-                    ?? throw new InvalidOperationException("Invalid SendDoctorSms outbox payload.");
+                var payload = ctx.GetPayload<SendDoctorSmsOutbox>(message);
                 await _sms.SendAsync(payload.PhoneNumber, payload.Message);
                 break;
             }
             case OutboxMessageTypes.AppointmentConfirmed:
             {
-                var payload = JsonSerializer.Deserialize<AppointmentConfirmedOutbox>(message.Payload)
-                    ?? throw new InvalidOperationException("Invalid AppointmentConfirmed outbox payload.");
-
-                var appt = await _db.Appointments.AsNoTracking()
-                    .Include(a => a.Patient)
-                    .FirstOrDefaultAsync(a => a.Id == payload.AppointmentId, cancellationToken);
-                if (appt is not null)
+                var payload = ctx.GetPayload<AppointmentConfirmedOutbox>(message);
+                if (ctx.ConfirmedAppointments.TryGetValue(payload.AppointmentId, out var apptInfo))
                 {
-                    await EnsurePatientNotificationAsync(
-                        appt.PatientId,
-                        appt.Patient.ApplicationUserId,
-                        appt.Id,
-                        "BookingConfirmed",
-                        $"Your appointment with {payload.DoctorName} on {payload.AppointmentDateTime:g} is confirmed.",
-                        cancellationToken);
+                    StageNotification(
+                        ctx, pendingNotifications,
+                        doctorId: null, patientId: apptInfo.PatientId, targetUserId: apptInfo.PatientUserId,
+                        appointmentId: payload.AppointmentId, type: "BookingConfirmed",
+                        text: $"Your appointment with {payload.DoctorName} on {payload.AppointmentDateTime:g} is confirmed.");
                 }
 
                 await _email.SendAsync(payload.PatientEmail, "Appointment Confirmed",
@@ -166,53 +301,33 @@ public class OutboxProcessor : IOutboxProcessor
             }
             case OutboxMessageTypes.AppointmentRescheduled:
             {
-                var payload = JsonSerializer.Deserialize<AppointmentRescheduledOutbox>(message.Payload)
-                    ?? throw new InvalidOperationException("Invalid AppointmentRescheduled outbox payload.");
+                var payload = ctx.GetPayload<AppointmentRescheduledOutbox>(message);
+                ctx.Doctors.TryGetValue(payload.DoctorId, out var doctor);
 
-                var doctorUserId = await _db.Doctors.AsNoTracking()
-                    .Where(d => d.Id == payload.DoctorId)
-                    .Select(d => d.ApplicationUserId)
-                    .FirstOrDefaultAsync(cancellationToken);
-
-                await EnsureDoctorNotificationAsync(
-                    payload.DoctorId,
-                    doctorUserId,
-                    payload.AppointmentId,
-                    "BookingRescheduled",
-                    $"Appointment rescheduled by {payload.PatientName} from {payload.OldDateTime:g} to {payload.NewDateTime:g} (pending reconfirmation).",
-                    cancellationToken);
+                StageNotification(
+                    ctx, pendingNotifications,
+                    doctorId: payload.DoctorId, patientId: null, targetUserId: doctor?.UserId,
+                    appointmentId: payload.AppointmentId, type: "BookingRescheduled",
+                    text: $"Appointment rescheduled by {payload.PatientName} from {payload.OldDateTime:g} to {payload.NewDateTime:g} (pending reconfirmation).");
                 break;
             }
             case OutboxMessageTypes.AppointmentCancelled:
             {
-                var payload = JsonSerializer.Deserialize<AppointmentCancelledOutbox>(message.Payload)
-                    ?? throw new InvalidOperationException("Invalid AppointmentCancelled outbox payload.");
+                var payload = ctx.GetPayload<AppointmentCancelledOutbox>(message);
+                ctx.Doctors.TryGetValue(payload.DoctorId, out var doctor);
+                ctx.Patients.TryGetValue(payload.PatientId, out var patientUserId);
 
-                var doctorUserId = await _db.Doctors.AsNoTracking()
-                    .Where(d => d.Id == payload.DoctorId)
-                    .Select(d => d.ApplicationUserId)
-                    .FirstOrDefaultAsync(cancellationToken);
+                StageNotification(
+                    ctx, pendingNotifications,
+                    doctorId: payload.DoctorId, patientId: null, targetUserId: doctor?.UserId,
+                    appointmentId: payload.AppointmentId, type: "BookingCancelled",
+                    text: $"Appointment on {payload.AppointmentDateTime:g} ({payload.PatientName}) was cancelled: {payload.Reason}.");
 
-                await EnsureDoctorNotificationAsync(
-                    payload.DoctorId,
-                    doctorUserId,
-                    payload.AppointmentId,
-                    "BookingCancelled",
-                    $"Appointment on {payload.AppointmentDateTime:g} ({payload.PatientName}) was cancelled: {payload.Reason}.",
-                    cancellationToken);
-
-                var patientUserId = await _db.Patients.AsNoTracking()
-                    .Where(p => p.Id == payload.PatientId)
-                    .Select(p => p.ApplicationUserId)
-                    .FirstOrDefaultAsync(cancellationToken);
-
-                await EnsurePatientNotificationAsync(
-                    payload.PatientId,
-                    patientUserId,
-                    payload.AppointmentId,
-                    "BookingCancelled",
-                    $"Your appointment with {payload.DoctorName} on {payload.AppointmentDateTime:g} was cancelled.",
-                    cancellationToken);
+                StageNotification(
+                    ctx, pendingNotifications,
+                    doctorId: null, patientId: payload.PatientId, targetUserId: patientUserId,
+                    appointmentId: payload.AppointmentId, type: "BookingCancelled",
+                    text: $"Your appointment with {payload.DoctorName} on {payload.AppointmentDateTime:g} was cancelled.");
 
                 if (!string.IsNullOrWhiteSpace(payload.PatientEmail))
                 {
@@ -223,21 +338,14 @@ public class OutboxProcessor : IOutboxProcessor
             }
             case OutboxMessageTypes.AppointmentReminder:
             {
-                var payload = JsonSerializer.Deserialize<AppointmentReminderOutbox>(message.Payload)
-                    ?? throw new InvalidOperationException("Invalid AppointmentReminder outbox payload.");
+                var payload = ctx.GetPayload<AppointmentReminderOutbox>(message);
+                ctx.Patients.TryGetValue(payload.PatientId, out var patientUserId);
 
-                var patientUserId = await _db.Patients.AsNoTracking()
-                    .Where(p => p.Id == payload.PatientId)
-                    .Select(p => p.ApplicationUserId)
-                    .FirstOrDefaultAsync(cancellationToken);
-
-                await EnsurePatientNotificationAsync(
-                    payload.PatientId,
-                    patientUserId,
-                    payload.AppointmentId,
-                    "Reminder",
-                    $"Reminder: you have an appointment with {payload.DoctorName} on {payload.AppointmentDateTime:g}.",
-                    cancellationToken);
+                StageNotification(
+                    ctx, pendingNotifications,
+                    doctorId: null, patientId: payload.PatientId, targetUserId: patientUserId,
+                    appointmentId: payload.AppointmentId, type: "Reminder",
+                    text: $"Reminder: you have an appointment with {payload.DoctorName} on {payload.AppointmentDateTime:g}.");
 
                 if (!string.IsNullOrWhiteSpace(payload.PatientEmail))
                 {
@@ -248,18 +356,14 @@ public class OutboxProcessor : IOutboxProcessor
             }
             case OutboxMessageTypes.EmailVerification:
             {
-                var payload = JsonSerializer.Deserialize<EmailVerificationOutbox>(message.Payload)
-                    ?? throw new InvalidOperationException("Invalid EmailVerification outbox payload.");
-
+                var payload = ctx.GetPayload<EmailVerificationOutbox>(message);
                 await _email.SendAsync(payload.Email, "Confirm your email",
                     $"Hello {payload.FullName}, use the following confirmation token for userId={payload.UserId}: {payload.Token}");
                 break;
             }
             case OutboxMessageTypes.PasswordReset:
             {
-                var payload = JsonSerializer.Deserialize<PasswordResetOutbox>(message.Payload)
-                    ?? throw new InvalidOperationException("Invalid PasswordReset outbox payload.");
-
+                var payload = ctx.GetPayload<PasswordResetOutbox>(message);
                 await _email.SendAsync(payload.Email, "Reset your password",
                     $"Use the following password reset token: {payload.Token}");
                 break;
@@ -270,69 +374,50 @@ public class OutboxProcessor : IOutboxProcessor
         }
     }
 
-    private async Task EnsureDoctorNotificationAsync(
-        int doctorId, string? doctorUserId, int? appointmentId, string type, string text, CancellationToken cancellationToken)
+    private static void StageNotification(
+        BatchContext ctx,
+        List<(Notification Notification, string? TargetUserId)> pending,
+        int? doctorId,
+        int? patientId,
+        string? targetUserId,
+        int? appointmentId,
+        string type,
+        string text)
     {
-        var exists = await _db.Notifications.AnyAsync(
-            n => n.DoctorId == doctorId && n.AppointmentId == appointmentId && n.Type == type,
-            cancellationToken);
+        var key = new NotificationKey(doctorId, patientId, appointmentId, type);
+        if (appointmentId is not null && !ctx.ExistingNotifications.Add(key))
+            return;
 
-        if (!exists)
+        pending.Add((new Notification
         {
-            var notification = new Notification
-            {
-                DoctorId = doctorId,
-                AppointmentId = appointmentId,
-                Type = type,
-                Message = text
-            };
-            _db.Notifications.Add(notification);
-            await _db.SaveChangesAsync(cancellationToken);
-
-            if (_realtime is not null && !string.IsNullOrWhiteSpace(doctorUserId))
-            {
-                await _realtime.NotifyUserAsync(doctorUserId, "NotificationReceived", new
-                {
-                    notification.Id,
-                    notification.Type,
-                    notification.Message,
-                    notification.AppointmentId,
-                    notification.CreatedAt
-                }, cancellationToken);
-            }
-        }
+            DoctorId = doctorId,
+            PatientId = patientId,
+            AppointmentId = appointmentId,
+            Type = type,
+            Message = text
+        }, targetUserId));
     }
 
-    private async Task EnsurePatientNotificationAsync(
-        int patientId, string? patientUserId, int? appointmentId, string type, string text, CancellationToken cancellationToken)
+    private static T Deserialize<T>(string json)
+        => JsonSerializer.Deserialize<T>(json)
+           ?? throw new InvalidOperationException($"Invalid {typeof(T).Name} outbox payload.");
+
+    private sealed record DoctorInfo(int Id, string UserId, string? PhoneNumber);
+
+    private readonly record struct NotificationKey(int? DoctorId, int? PatientId, int? AppointmentId, string Type);
+
+    private sealed record BatchContext(
+        Dictionary<Guid, object> Payloads,
+        Dictionary<int, DoctorInfo> Doctors,
+        Dictionary<int, string> Patients,
+        Dictionary<int, (int PatientId, string PatientUserId)> ConfirmedAppointments,
+        HashSet<NotificationKey> ExistingNotifications)
     {
-        var exists = await _db.Notifications.AnyAsync(
-            n => n.PatientId == patientId && n.AppointmentId == appointmentId && n.Type == type,
-            cancellationToken);
-
-        if (!exists)
+        public T GetPayload<T>(OutboxMessage message)
         {
-            var notification = new Notification
-            {
-                PatientId = patientId,
-                AppointmentId = appointmentId,
-                Type = type,
-                Message = text
-            };
-            _db.Notifications.Add(notification);
-            await _db.SaveChangesAsync(cancellationToken);
-
-            if (_realtime is not null && !string.IsNullOrWhiteSpace(patientUserId))
-            {
-                await _realtime.NotifyUserAsync(patientUserId, "NotificationReceived", new
-                {
-                    notification.Id,
-                    notification.Type,
-                    notification.Message,
-                    notification.AppointmentId,
-                    notification.CreatedAt
-                }, cancellationToken);
-            }
+            if (Payloads.TryGetValue(message.Id, out var cached) && cached is T typed)
+                return typed;
+            return Deserialize<T>(message.Payload);
         }
     }
 }
