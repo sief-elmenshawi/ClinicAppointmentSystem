@@ -12,4 +12,6 @@ public interface IIdentityService
     Task<IList<string>> GetRolesByUserIdAsync(string userId);
     Task DeleteUserAsync(string userId);
     Task DeactivateUserAsync(string userId);
+    Task<(bool Succeeded, string? Error)> ChangePasswordAsync(
+        string userId, string currentPassword, string newPassword);
 }

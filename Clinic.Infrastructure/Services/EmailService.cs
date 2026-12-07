@@ -1,21 +1,50 @@
-﻿using Clinic.Application.Interfaces;
+﻿using System.Net;
+using System.Net.Mail;
+using Clinic.Application.Common;
+using Clinic.Application.Interfaces;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Clinic.Infrastructure.Services;
 
 public class EmailService : IEmailService
 {
+    private readonly EmailSettings _settings;
     private readonly ILogger<EmailService> _logger;
 
-    public EmailService(ILogger<EmailService> logger)
+    public EmailService(IOptions<EmailSettings> settings, ILogger<EmailService> logger)
     {
+        _settings = settings.Value;
         _logger = logger;
     }
 
-    public Task SendAsync(string to, string subject, string body)
+    public async Task SendAsync(string to, string subject, string body)
     {
-        // في مشروع حقيقي: هنا هيبقى فيه SendGrid / SMTP client
-        _logger.LogInformation("📧 Email to {To} | Subject: {Subject} | Body: {Body}", to, subject, body);
-        return Task.CompletedTask;
+        if (!_settings.Enabled || string.IsNullOrWhiteSpace(_settings.Host))
+        {
+            _logger.LogInformation("Email (stub) to {To} | Subject: {Subject} | Body: {Body}", to, subject, body);
+            return;
+        }
+
+        using var message = new MailMessage
+        {
+            From = new MailAddress(_settings.FromAddress, _settings.FromName),
+            Subject = subject,
+            Body = body,
+            IsBodyHtml = false
+        };
+        message.To.Add(to);
+
+        using var client = new SmtpClient(_settings.Host, _settings.Port)
+        {
+            EnableSsl = _settings.EnableSsl
+        };
+
+        if (!string.IsNullOrWhiteSpace(_settings.Username))
+        {
+            client.Credentials = new NetworkCredential(_settings.Username, _settings.Password);
+        }
+
+        await client.SendMailAsync(message);
     }
 }

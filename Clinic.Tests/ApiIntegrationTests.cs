@@ -202,6 +202,74 @@ public class ApiIntegrationTests : IClassFixture<ClinicApiFactory>
         Assert.Equal(HttpStatusCode.OK, specRes.StatusCode);
     }
 
+    [Fact]
+    public async Task ChangePassword_And_ProfileUpdate_And_AppointmentGetById_Work()
+    {
+        var client = _factory.CreateClient();
+        var (email, patientId, token) = await CreatePatientAndLoginAsync(_factory, client);
+        var doctorId = await SeedDoctorWithSlotAsync(_factory);
+
+        // Update current patient profile.
+        using var updatePatReq = new HttpRequestMessage(HttpMethod.Put, "/api/patients/me");
+        updatePatReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        updatePatReq.Content = JsonContent.Create(new
+        {
+            fullName = "Updated Patient",
+            dateOfBirth = "1991-02-02T00:00:00",
+            medicalHistory = "None"
+        });
+        var updatePatRes = await client.SendAsync(updatePatReq);
+        Assert.Equal(HttpStatusCode.OK, updatePatRes.StatusCode);
+
+        // Book appointment and fetch by id.
+        var slot = NextSaturdayAt(11);
+        using var bookReq = new HttpRequestMessage(HttpMethod.Post, "/api/appointments");
+        bookReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        bookReq.Content = JsonContent.Create(new { doctorId, patientId, appointmentDateTime = slot });
+        var bookRes = await client.SendAsync(bookReq);
+        Assert.Equal(HttpStatusCode.OK, bookRes.StatusCode);
+        var appointmentId = int.Parse(await bookRes.Content.ReadAsStringAsync());
+
+        using var getApptReq = new HttpRequestMessage(HttpMethod.Get, $"/api/appointments/{appointmentId}");
+        getApptReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var getApptRes = await client.SendAsync(getApptReq);
+        Assert.Equal(HttpStatusCode.OK, getApptRes.StatusCode);
+
+        // Change password and login with new password.
+        using var changePassReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/change-password");
+        changePassReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        changePassReq.Content = JsonContent.Create(new { currentPassword = "P@ssw0rd1", newPassword = "NewP@ssw0rd2" });
+        var changePassRes = await client.SendAsync(changePassReq);
+        Assert.Equal(HttpStatusCode.OK, changePassRes.StatusCode);
+
+        var relogin = await client.PostAsJsonAsync("/api/auth/login", new { email, password = "NewP@ssw0rd2" });
+        Assert.Equal(HttpStatusCode.OK, relogin.StatusCode);
+    }
+
+    [Fact]
+    public async Task WorkingHours_And_OutboxDeadLetters_Endpoints_Work()
+    {
+        var client = _factory.CreateClient();
+        var adminToken = await LoginAndGetTokenAsync(client, "admin@test.local", "P@ssw0rd!");
+        var doctorId = await SeedDoctorWithSlotAsync(_factory);
+
+        var whRes = await client.GetAsync($"/api/doctors/{doctorId}/working-hours");
+        Assert.Equal(HttpStatusCode.OK, whRes.StatusCode);
+        var whJson = await ReadJson(whRes);
+        Assert.Equal(1, whJson.GetArrayLength());
+        var whId = whJson[0].GetProperty("id").GetInt32();
+
+        using var delWhReq = new HttpRequestMessage(HttpMethod.Delete, $"/api/doctors/{doctorId}/working-hours/{whId}");
+        delWhReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var delWhRes = await client.SendAsync(delWhReq);
+        Assert.Equal(HttpStatusCode.OK, delWhRes.StatusCode);
+
+        using var deadLetterReq = new HttpRequestMessage(HttpMethod.Get, "/api/AdminDashboard/outbox-dead-letters");
+        deadLetterReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var deadLetterRes = await client.SendAsync(deadLetterReq);
+        Assert.Equal(HttpStatusCode.OK, deadLetterRes.StatusCode);
+    }
+
     private static async Task<JsonElement> ReadJson(HttpResponseMessage response)
     {
         var stream = await response.Content.ReadAsStreamAsync();

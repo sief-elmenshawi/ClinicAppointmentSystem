@@ -1,8 +1,10 @@
-﻿using Clinic.Application.Features.Auth.Commands.Login;
+﻿using Clinic.Application.Features.Auth.Commands.ChangePassword;
+using Clinic.Application.Features.Auth.Commands.Login;
 using Clinic.Application.Features.Auth.Commands.RefreshToken;
 using Clinic.Application.Features.Auth.Commands.Register;
 using Clinic.Application.Features.Auth.Commands.RevokeToken;
 using MediatR;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 
@@ -39,5 +41,13 @@ public class AuthController : ApiControllerBase
     {
         var result = await Mediator.Send(command);
         return result.IsSuccess ? Ok(new { patientId = result.Value }) : result.ToHttpResult();
+    }
+
+    [Authorize]
+    [HttpPost("change-password")]
+    public async Task<IActionResult> ChangePassword(ChangePasswordCommand command)
+    {
+        var result = await Mediator.Send(command);
+        return result.ToHttpActionResult();
     }
 }

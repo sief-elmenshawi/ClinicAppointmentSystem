@@ -34,41 +34,28 @@ public class CreateDoctorCommandHandler : IRequestHandler<CreateDoctorCommand, R
         if (!specializationExists)
             return Result<int>.Failure(AppMessages.SpecializationNotFound, ErrorType.NotFound);
 
-        var (succeeded, userId, error) = await _identityService.CreateUserAsync(
-            request.Email, request.Password, "Doctor");
-
-        if (!succeeded || string.IsNullOrWhiteSpace(userId))
-            return Result<int>.Failure(error ?? AppMessages.FailedToCreateUserAccount);
-
-        var doctor = new Doctor
-        {
-            FullName = request.FullName,
-            ApplicationUserId = userId!,
-            SpecializationId = request.SpecializationId,
-            ConsultationFee = request.ConsultationFee,
-            PhoneNumber = string.IsNullOrWhiteSpace(request.PhoneNumber) ? null : request.PhoneNumber.Trim()
-        };
-
-        _context.Doctors.Add(doctor);
-        try
-        {
-            await _context.SaveChangesAsync(cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to persist doctor record for identity user {UserId}. Rolling back identity user.", userId);
-            try
+        var result = await IdentityAccountHelper.ProvisionUserWithProfileAsync(
+            _context,
+            _identityService,
+            _logger,
+            request.Email,
+            request.Password,
+            "Doctor",
+            AppMessages.FailedToCreateUserAccount,
+            userId => new Doctor
             {
-                await _identityService.DeleteUserAsync(userId!);
-            }
-            catch (Exception rollbackEx)
-            {
-                _logger.LogError(rollbackEx, "Failed to rollback identity user {UserId} after doctor creation failure.", userId);
-            }
-            throw;
-        }
+                FullName = request.FullName,
+                ApplicationUserId = userId,
+                SpecializationId = request.SpecializationId,
+                ConsultationFee = request.ConsultationFee,
+                PhoneNumber = string.IsNullOrWhiteSpace(request.PhoneNumber) ? null : request.PhoneNumber.Trim()
+            },
+            d => d.Id,
+            cancellationToken);
 
-        await _cache.RemoveByPrefixAsync(CacheKeys.DoctorsBySpecPrefix, cancellationToken);
-        return Result<int>.Success(doctor.Id);
+        if (result.IsSuccess)
+            await _cache.RemoveByPrefixAsync(CacheKeys.DoctorsBySpecPrefix, cancellationToken);
+
+        return result;
     }
 }

@@ -3,6 +3,7 @@ using Clinic.Application.Features.Notifications.Queries.GetMyNotifications;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace Clinic.API.Controllers;
 
@@ -20,6 +21,7 @@ public class NotificationsController : ApiControllerBase
     }
 
     // PUT /api/notifications/read-all
+    [EnableRateLimiting("AuthenticatedWritePolicy")]
     [HttpPut("read-all")]
     public async Task<IActionResult> MarkAllRead()
     {

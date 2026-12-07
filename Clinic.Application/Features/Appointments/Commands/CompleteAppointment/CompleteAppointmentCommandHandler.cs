@@ -39,6 +39,9 @@ public class CompleteAppointmentCommandHandler : IRequestHandler<CompleteAppoint
         if (appointment.Status == AppointmentStatus.NoShow)
             return Result<bool>.Failure(AppMessages.CannotCompleteNoShowAppointment, ErrorType.Conflict);
 
+        if (appointment.Status != AppointmentStatus.Confirmed)
+            return Result<bool>.Failure(AppMessages.OnlyConfirmedCanBeCompleted, ErrorType.Conflict);
+
         appointment.Status = AppointmentStatus.Completed;
         appointment.Notes = request.Notes;
 

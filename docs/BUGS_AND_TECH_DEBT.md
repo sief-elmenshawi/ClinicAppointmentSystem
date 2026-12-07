@@ -1,34 +1,23 @@
-# Bugs & Tech Debt — ملخص موثّق
+# Bugs & Tech Debt — سجل الحالة
 
-> النتائج دي اتأكدت بقراءة الكود مباشرة في مراجعة سابقة. كل سطر فيه مسار وسبب.
-> لا يوجد تعديل كود في هذا المستند.
+> تم فحص وإصلاح البنود المذكورة أدناه والتحقق منها عبر البناء (`dotnet build`) والاختبارات (`dotnet test` — تشمل اختبارات تكاملية واختبارات قاعدة بيانات علائقية عبر SQLite).
 
-## مؤكدة — تأثير مباشر
+## تم إصلاحه
 
-| الشدة | المكان | المشكلة والأثر | الإصلاح المقترح |
-|---|---|---|---|
-| High | `Clinic.Application/Features/Specializations/Commands/CreateSpecialization/CreateSpecializationCommand.cs:6` + `...Handler.cs:28` + `Clinic.Infrastructure/Persistence/Configurations/SpecializationConfiguration.cs:17-20` | الأمر مفيهوش `DepartmentId` والـ handler بيحفظ القيمة الافتراضية `0`، بينما الـ DB بيفرض FK NOT NULL → `POST /api/specializations` بيرجع 500 دايمًا. اختبار الـ InMemory بيمر لأنه مش بيفرض الـ FK. | ضيف `DepartmentId` للأمر والـ validator، وتحقق من وجود القسم قبل الحفظ، وضيف اختبار على EF relational أو تحقق من الـ FK. |
-| High | `Clinic.API/Program.cs:100-107` + `Clinic.Infrastructure/Services/IdentityService.cs:28` | الـ seeders في Development فقط و`AddToRoleAsync` من غير فحص نتيجة → في Production مفيش roles أو Admin، وكل `[Authorize(Roles=...)]` + `/hangfire` مش هتشتغل. | اعمل تهيئة roles/admin دائمة (أو تحقق صريح عند الإقلاع) وتحقق من `IdentityResult`. |
-| High | `Clinic.Application/Features/Auth/Commands/RefreshToken/RefreshTokenCommandHandler.cs:27` + `:29-38` + `Clinic.Infrastructure/Services/RefreshTokenCleanupService.cs:26` | مفيش validator فـ `RefreshToken=null` → 500؛ ومفيش كشف إعادة استخدام للـ token، والـ revoked rows بتتمسح يوميًا فبيضيع أثر السرقة؛ ومفيش logout. | Validator + إلغاء عائلة التوكنز عند replay + احتفظ بالـ revoked لفترة + endpoint للـ logout. |
-| High | `Clinic.Infrastructure/Clinic.Infrastructure.csproj` (NU1903/NU1902) | `System.Security.Cryptography.Pkcs 9.0.4` معروف بثغرات (GHSA-846f-f764-76mx, GHSA-2fmv-rv2c-59x7) — ظهر في الـ build. | حدّث الحزمة/الـ transitive dependency وأعد `dotnet list package --vulnerable`. |
-| Medium | `CreateAppointmentCommandValidator.cs:12` مقابل `CreateAppointmentCommandHandler.cs:49-58` و`AppointmentCleanupService.cs:24` و`RefreshTokenCleanupService.cs:23` | Validator بيقارن بـ `UtcNow` والباقي بـ `DateTime.Now` / `DateOnly.FromDateTime`. في أي timezone غير UTC: رفض حجوزات صح، وتأخير/تقديم انتهاء الصلاحية وتنظيف الحجوزات. | وحّد كل التواريخ على UTC (أو `TimeZoneInfo` صريح) في الـ validators والـ handlers والـ jobs. |
-| Medium | `DoctorsController.cs:48,66,82,89`، `ClinicsController.cs:26,46`، `SpecializationsController.cs:32`، `AppointmentsController.cs:43` | `return Ok(result.Value)` من غير فحص `IsSuccess` → 200 بـ null بدل 404/403/409. | استخدم `result.ToHttpResult()`. |
-| Medium | `Clinic.API/Program.cs:41-50` | الـ fixed-window limiter مفيهوش `Partitioner` → حد الـ 5 طلبات/دقيقة مشترك بين كل العملاء؛ عميل واحد يعطل login للكل. | `SetPartitioner` بـ IP أو userId. |
-| Medium | `Clinic.Application/Common/PagedResult.cs:9` + كنترولرات paging | `TotalPages` بيقسم على `PageSize` من غير validation → `pageSize=0` أو سالب. | Validator/قيم افتراضية وحدود عليا لـ pageNumber/pageSize. |
-| Medium | `RegisterCommandHandler.cs`، `CreatePatientCommandHandler.cs`، `CreateDoctorCommandHandler.cs` | إنشاء يوزر Identity ثم كيان من غير transaction → حساب يتيم لو فشل الحفظ. كمان `CreateDoctorCommand` مفيهوش PhoneNumber فإشعار الـ SMS مش هيوصل. | استخدم transaction/compensation وأضف PhoneNumber. |
-| Medium | `AuditLoggingBehavior.cs:49,63,80-84` | `ChangeTracker.Clear()` في `finally` + حفظ الـ audit في `SaveChanges` منفصل؛ والـ redaction سطحي فـ `MedicalHistory`/`Notes`/`Comment` بتتسجل. | فصل الـ audit عن tracked entities، وحفظه داخل نفس الـ transaction، و redaction حسب نوع/اسم الحقل بشكل متكرر. |
-| Medium | `GetAdminDashboardQueryHandler.cs:62-65` | الـ waiting list مفيهوش حد أعلى `< dayEnd` → حجوزات الأيام الجاية بتظهر في "قائمة اليوم". | أضف `&& a.AppointmentDateTime < dayEnd`. |
-| Medium | `DbExceptionHelper.cs:14` | كشف التعارض بالبحث عن النص الإنجليزي "duplicate key" → فشل مع لغة SQL تانية أو provider تاني فيتحول 409 لـ 500. | تحقق من `SqlException.Number == 2601/2627` أو from provider-specific error code. |
-| Medium | `TestApplicationDbContext.cs:26-29` | التعليق بيقول إن InMemory بيحاكي الـ unique index، لكنه مش بيفرضه → اختبار الحجز المزدوج بيختبر الـ app check بس. | أضف اختبار تكامل على SQL Server (أو provider علائقي) للـ constraint. |
-
-## ملاحظات تصميم/تهذيب
-
-- `Program.cs:127-130` بيسجّل الفشل من غير `Environment.ExitCode` غير صفري.
-- `Program.cs:93-96` `UseHangfireDashboard` بعد `MapControllers` — شغال بس ترتيب غير معتاد.
-- `Clinic.API.csproj:10-11` حزم Asp.Versioning مستخدمش؛ README بيذكرها كأنها مفعّلة.
-- `AdminDashboardController` المسار الفعلي `/api/AdminDashboard` بينما التعليق بيقول `/api/admin/dashboard`.
-- `CompleteAppointmentCommandHandler` / `MarkNoShowCommandHandler` بيسمحوا تغييرات حالة قبل موعد الموعد أو من حالات غير منطقية (مثل إكمال `Pending`)؛
-  `RescheduleAppointmentCommandHandler` بينزل `Confirmed` لـ `Pending` من غير إشعار.
-- `CreateClinicCommandHandler` مش بيتحقق من تكرار أسماء التخصصات عالميًا → ممكن DbUpdateException → 500.
-- `Clinic.API.http` لسه بيشير لـ `/weatherforecast/` (endpoint غير موجود).
-- مفيش CI/CD أو Docker في المستودع رغم إن README بيقدّم المشروع كـ production-grade.
+| الشدة | البند | ما تم تنفيذه |
+|---|---|---|
+| High | `CreateSpecializationCommand` بدون `DepartmentId` | تم إضافة `DepartmentId` للأمر والـ Validator والتحقق من وجود القسم ومنع التكرار (`404`/`409`). |
+| High | غياب الـ Roles/Admin Seeding في Production | فصل تهيئة الـ Roles عن الـ Demo Seed وتشغيلها عند الإقلاع مع قراءة بيانات الأدمن من الإعدادات وفحص `IdentityResult`. |
+| High | ثغرات `RefreshToken` وغياب Logout | إضافة Validator، حماية التدوير بالتحديث الذري على الـ DB العلائقية، الاحتفاظ بالـ revoked tokens حتى `ExpiresAt` لكشف إعادة الاستخدام، وإضافة `POST /api/auth/logout`. |
+| High | حزمة Preview لـ Redis | ترقية `Microsoft.Extensions.Caching.StackExchangeRedis` إلى `10.0.10` وتثبيت `SQLitePCLRaw.lib.e_sqlite3` على `2.1.14` (0 ثغرات معروفة). |
+| High | أخطاء وتكرار `OutboxProcessor` | إضافة قفل `SemaphoreSlim` + `WITH (UPDLOCK, READPAST)` على SQL Server، ومنع تكرار إشعارات DB، وفصل إعادة محاولة الـ SMS (`SendDoctorSms`) مع نقاط متابعة وإعادة محاولة للـ Dead Letters. |
+| High | فحص `AuditLoggingBehavior` وتنقيح البيانات | ربط `IsSuccessful` بـ `IResult.IsSuccess`، وإخفاء الحقول الحساسة وبيانات PII/PHI بشكل متعمق (`recursive`). |
+| High | لوحة Hangfire بالمتصفح | دعم Basic Auth اختياري بجانب صلاحية `Admin` في `HangfireAdminAuthFilter`. |
+| High | تكرار التخصصات في `CreateClinicCommand` | التحقق من التكرار في الطلب وفي قاعدة البيانات وإرجاع `409 Conflict`. |
+| Medium | تجاهل `Result.IsSuccess` في الـ Controllers | توحيد الـ Controllers عبر `ApiControllerBase` واستخدام `ToHttpResult()` / `ToHttpActionResult()`. |
+| Medium | تناقض `DateTime.Now` و`DateTime.UtcNow` | توحيد التوقيت عبر `IClinicClock` (`Clinic:TimeZoneId` اختياري). |
+| Medium | تغطية اختبارات علائقية حقيقية | إضافة `RelationalDbTests` على SQLite In-Memory للتحقق من الـ Filtered Unique Index وForeign Keys و`ExecuteUpdateAsync`/`ExecuteDeleteAsync`. |
+| Medium | `WaitingList` في Admin Dashboard وحالات المواعيد | إضافة `< dayEnd` و`AsNoTracking()`، ومنع `NoShow` من الإكمال/الإلغاء/إعادة الجدولة، واشتراط `Confirmed` قبل `Complete`. |
+| Medium | `DbExceptionHelper` و`DoctorDayService` و`CacheService` | فحص أرقام أخطاء `SqlException` (2601/2627)، حساب الشيفتات المتعددة بدقة، وتنظيف مفاتيح الكاش المنتهية وتسجيل أخطاء Redis. |
+| Medium | تعطيل حساب الطبيب المحذوف وتوحيد الفلاتر | إلغاء المواعيد والتوكنات وقفل حساب Identity في `DeleteDoctorCommandHandler`، وتوحيد `!Patient.IsDeleted` على `Appointment` و`DoctorRating`. |
+| Low | تحسينات API والـ CI/CD | إضافة Swagger Bearer Auth، `ValidationProblemDetails` عبر `IProblemDetailsService`، مزودي Email/SMS عبر الإعدادات، Pagination موحد، CRUD إضافي، وGitHub Actions CI. |

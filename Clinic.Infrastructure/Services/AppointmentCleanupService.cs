@@ -43,6 +43,7 @@ public class AppointmentCleanupService : IAppointmentCleanupService
         if (_context.Database.IsRelational())
         {
             cancelled = await _context.Appointments
+                .IgnoreQueryFilters()
                 .Where(a => a.Status == AppointmentStatus.Pending && a.AppointmentDateTime <= now)
                 .ExecuteUpdateAsync(s => s.SetProperty(a => a.Status, AppointmentStatus.Cancelled));
         }

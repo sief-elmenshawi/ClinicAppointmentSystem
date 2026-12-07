@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Clinic.Application.Features.Appointments.Queries.GetPatientAppointments;
 
 public class GetPatientAppointmentsQueryHandler
-    : IRequestHandler<GetPatientAppointmentsQuery, Result<List<AppointmentDto>>>
+    : IRequestHandler<GetPatientAppointmentsQuery, Result<PagedResult<AppointmentDto>>>
 {
     private readonly IApplicationDbContext _context;
     private readonly ICurrentUserService _currentUserService;
@@ -18,7 +18,7 @@ public class GetPatientAppointmentsQueryHandler
         _currentUserService = currentUserService;
     }
 
-    public async Task<Result<List<AppointmentDto>>> Handle(
+    public async Task<Result<PagedResult<AppointmentDto>>> Handle(
         GetPatientAppointmentsQuery request, CancellationToken cancellationToken)
     {
         if (!_currentUserService.IsInRole("Admin"))
@@ -29,14 +29,23 @@ public class GetPatientAppointmentsQueryHandler
                     cancellationToken);
 
             if (!isOwner)
-                return Result<List<AppointmentDto>>.Failure(
+                return Result<PagedResult<AppointmentDto>>.Failure(
                     AppMessages.NotAuthorizedToViewAppointments, ErrorType.Forbidden);
         }
 
-        var appointments = await _context.Appointments
+        var page = request.PageNumber <= 0 ? 1 : request.PageNumber;
+        var size = request.PageSize <= 0 ? 20 : Math.Min(request.PageSize, 100);
+
+        var query = _context.Appointments
             .AsNoTracking()
-            .Where(a => a.PatientId == request.PatientId)
+            .Where(a => a.PatientId == request.PatientId);
+
+        var totalCount = await query.CountAsync(cancellationToken);
+
+        var items = await query
             .OrderBy(a => a.AppointmentDateTime)
+            .Skip((page - 1) * size)
+            .Take(size)
             .Select(a => new AppointmentDto(
                 a.Id,
                 a.Doctor.FullName,
@@ -46,6 +55,12 @@ public class GetPatientAppointmentsQueryHandler
                 a.Notes))
             .ToListAsync(cancellationToken);
 
-        return Result<List<AppointmentDto>>.Success(appointments);
+        return Result<PagedResult<AppointmentDto>>.Success(new PagedResult<AppointmentDto>
+        {
+            Items = items,
+            PageNumber = page,
+            PageSize = size,
+            TotalCount = totalCount
+        });
     }
 }

@@ -104,4 +104,22 @@ public class IdentityService : IIdentityService
 
         await _userManager.UpdateSecurityStampAsync(user);
     }
+
+    public async Task<(bool Succeeded, string? Error)> ChangePasswordAsync(
+        string userId, string currentPassword, string newPassword)
+    {
+        var user = await _userManager.FindByIdAsync(userId);
+        if (user is null)
+            return (false, AppMessages.UserAccountNoLongerAvailable);
+
+        var result = await _userManager.ChangePasswordAsync(user, currentPassword, newPassword);
+        if (!result.Succeeded)
+        {
+            var errors = string.Join(", ", result.Errors.Select(e => e.Description));
+            return (false, errors);
+        }
+
+        await _userManager.UpdateSecurityStampAsync(user);
+        return (true, null);
+    }
 }

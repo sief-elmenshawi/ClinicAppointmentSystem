@@ -49,6 +49,8 @@
       JwtSettings__Audience: "ClinicAPIUsers"
       JwtSettings__ExpiryMinutes: "60"
       Cors__AllowedOrigins__0: "${FRONTEND_ORIGIN:-http://localhost:5173}"
+      HttpsRedirection__Enabled: "${HTTPS_REDIRECTION_ENABLED:-false}"
+      ForwardedHeaders__TrustAllProxies: "${TRUST_ALL_PROXIES:-false}"
       Database__ApplyMigrationsOnStartup: "true"
       Database__SeedOnStartup: "${SEED_ON_STARTUP:-false}"
       AdminSeed__Email: "${ADMIN_SEED_EMAIL:-admin@clinic.com}"

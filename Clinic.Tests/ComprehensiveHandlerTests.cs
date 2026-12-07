@@ -214,6 +214,30 @@ public class ComprehensiveHandlerTests
     }
 
     [Fact]
+    public async Task CompleteAppointment_PendingStatus_ReturnsConflict()
+    {
+        await using var context = CreateContext();
+        context.Doctors.Add(new Doctor { Id = 1, FullName = "Dr", ApplicationUserId = "doc-1", SpecializationId = 1 });
+        context.Appointments.Add(new Appointment
+        {
+            Id = 1,
+            DoctorId = 1,
+            PatientId = 1,
+            AppointmentDateTime = NextSaturdayAt(10),
+            Status = AppointmentStatus.Pending
+        });
+        await context.SaveChangesAsync();
+
+        var docUser = new Mock<ICurrentUserService>();
+        docUser.Setup(u => u.UserId).Returns("doc-1");
+        var handler = new CompleteAppointmentCommandHandler(context, docUser.Object);
+
+        var result = await handler.Handle(new CompleteAppointmentCommand { AppointmentId = 1, Notes = "Done" }, CancellationToken.None);
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorType.Should().Be(ErrorType.Conflict);
+    }
+
+    [Fact]
     public async Task AuditLoggingBehavior_RecordsFailureForResultFailureAndRedactsSensitiveData()
     {
         await using var context = CreateContext();
@@ -294,7 +318,8 @@ public class ComprehensiveHandlerTests
         await processor.ProcessPendingAsync();
 
         db.Notifications.Should().ContainSingle();
-        var msg = await db.OutboxMessages.SingleAsync();
+        var msg = await db.OutboxMessages.SingleAsync(m => m.Type == OutboxMessageTypes.AppointmentCreated);
         msg.ProcessedOnUtc.Should().NotBeNull();
+        db.OutboxMessages.Should().ContainSingle(m => m.Type == OutboxMessageTypes.SendDoctorSms && m.ProcessedOnUtc == null);
     }
 }

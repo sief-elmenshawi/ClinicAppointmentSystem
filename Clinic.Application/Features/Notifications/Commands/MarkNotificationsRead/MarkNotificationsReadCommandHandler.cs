@@ -40,6 +40,7 @@ public class MarkNotificationsReadCommandHandler
         if (DbExceptionHelper.IsRelationalProvider(_context))
         {
             await _context.Notifications
+                .IgnoreQueryFilters()
                 .Where(n => n.DoctorId == doctor.Id && !n.IsRead)
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(n => n.IsRead, true)

@@ -1,8 +1,11 @@
-﻿using Clinic.Application.Interfaces;
+﻿using Clinic.Application.Features.Admin.Commands.RetryOutboxMessage;
 using Clinic.Application.Features.Admin.Queries.GetAdminDashboard;
+using Clinic.Application.Features.Admin.Queries.GetOutboxDeadLetters;
+using Clinic.Application.Interfaces;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace Clinic.API.Controllers;
 
@@ -23,5 +26,22 @@ public class AdminDashboardController : ApiControllerBase
         var targetDate = date ?? _clock.Today;
         var result = await Mediator.Send(new GetAdminDashboardQuery(targetDate));
         return result.ToHttpResult();
+    }
+
+    // GET /api/AdminDashboard/outbox-dead-letters
+    [HttpGet("outbox-dead-letters")]
+    public async Task<IActionResult> GetOutboxDeadLetters([FromQuery] int pageNumber = 1, [FromQuery] int pageSize = 20)
+    {
+        var result = await Mediator.Send(new GetOutboxDeadLettersQuery(pageNumber, pageSize));
+        return result.ToHttpResult();
+    }
+
+    // POST /api/AdminDashboard/outbox/{id}/retry
+    [EnableRateLimiting("AuthenticatedWritePolicy")]
+    [HttpPost("outbox/{id:guid}/retry")]
+    public async Task<IActionResult> RetryOutboxMessage(Guid id)
+    {
+        var result = await Mediator.Send(new RetryOutboxMessageCommand(id));
+        return result.ToHttpActionResult();
     }
 }

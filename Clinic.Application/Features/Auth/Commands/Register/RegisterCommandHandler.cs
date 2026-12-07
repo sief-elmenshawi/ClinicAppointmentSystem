@@ -22,41 +22,24 @@ public class RegisterCommandHandler : IRequestHandler<RegisterCommand, Result<in
         _logger = logger;
     }
 
-    public async Task<Result<int>> Handle(RegisterCommand request, CancellationToken cancellationToken)
+    public Task<Result<int>> Handle(RegisterCommand request, CancellationToken cancellationToken)
     {
         // Role is intentionally fixed to "Patient" for public registration.
-        var (succeeded, userId, error) = await _identityService.CreateUserAsync(
-            request.Email, request.Password, "Patient");
-
-        if (!succeeded || string.IsNullOrWhiteSpace(userId))
-            return Result<int>.Failure(error ?? AppMessages.RegistrationFailed);
-
-        var patient = new Patient
-        {
-            FullName = request.FullName,
-            ApplicationUserId = userId!,
-            DateOfBirth = request.DateOfBirth
-        };
-
-        _context.Patients.Add(patient);
-        try
-        {
-            await _context.SaveChangesAsync(cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to persist patient record for identity user {UserId}. Rolling back identity user.", userId);
-            try
+        return IdentityAccountHelper.ProvisionUserWithProfileAsync(
+            _context,
+            _identityService,
+            _logger,
+            request.Email,
+            request.Password,
+            "Patient",
+            AppMessages.RegistrationFailed,
+            userId => new Patient
             {
-                await _identityService.DeleteUserAsync(userId!);
-            }
-            catch (Exception rollbackEx)
-            {
-                _logger.LogError(rollbackEx, "Failed to rollback identity user {UserId} after patient registration failure.", userId);
-            }
-            throw;
-        }
-
-        return Result<int>.Success(patient.Id);
+                FullName = request.FullName,
+                ApplicationUserId = userId,
+                DateOfBirth = request.DateOfBirth
+            },
+            p => p.Id,
+            cancellationToken);
     }
 }

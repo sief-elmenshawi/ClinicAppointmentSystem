@@ -118,11 +118,14 @@ public static class DependencyInjection
             services.AddSingleton<IRecurringJobManager>(_ => new NoopRecurringJobManager());
         }
 
+        services.Configure<EmailSettings>(configuration.GetSection("EmailSettings"));
+        services.Configure<SmsSettings>(configuration.GetSection("SmsSettings"));
+
         services.AddScoped<IAppointmentCleanupService, AppointmentCleanupService>();
         services.AddScoped<IRefreshTokenCleanupService, RefreshTokenCleanupService>();
         services.AddScoped<IOutboxProcessor, OutboxProcessor>();
         services.AddScoped<IEmailService, EmailService>();
-        services.AddScoped<ISmsSender, SmsSender>();
+        services.AddHttpClient<ISmsSender, SmsSender>();
 
         var health = services.AddHealthChecks()
             .AddDbContextCheck<ApplicationDbContext>(name: "database", tags: new[] { "ready" });

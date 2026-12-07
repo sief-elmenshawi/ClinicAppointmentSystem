@@ -78,6 +78,12 @@ public static class AppMessages
     public static string ClinicNameRequired => IsAr ? "اسم العيادة مطلوب." : "Clinic name is required.";
     public static string SpecializationNameRequired => IsAr ? "اسم التخصص مطلوب." : "Specialization name is required.";
     public static string RefreshTokenRequired => IsAr ? "رمز التحديث مطلوب." : "Refresh token is required.";
+    public static string OutboxMessageNotFound => IsAr ? "رسالة الـ Outbox غير موجودة." : "Outbox message not found.";
+    public static string OnlyConfirmedCanBeCompleted => IsAr ? "يمكن إكمال المواعيد المؤكدة فقط." : "Only confirmed appointments can be completed.";
+    public static string ClinicHasSpecializations => IsAr ? "لا يمكن حذف عيادة تحتوي على تخصصات." : "Cannot delete a clinic that has specializations.";
+    public static string SpecializationHasDoctors => IsAr ? "لا يمكن حذف تخصص مرتبط بأطباء." : "Cannot delete a specialization that has doctors.";
+    public static string WorkingHourNotFound => IsAr ? "فترة العمل غير موجودة." : "Working hour not found.";
+    public static string UnavailabilityNotFound => IsAr ? "سجل الإجازة غير موجود." : "Unavailability record not found.";
     public static string PasswordComplexity => IsAr
         ? "كلمة المرور يجب أن تحتوي على 6 أحرف على الأقل وتتضمن حرفًا كبيرًا وحرفًا صغيرًا ورقمًا."
         : "Password must be at least 6 characters and contain uppercase, lowercase, and a digit.";

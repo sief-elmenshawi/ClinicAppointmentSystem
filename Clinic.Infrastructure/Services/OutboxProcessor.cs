@@ -118,22 +118,36 @@ public class OutboxProcessor : IOutboxProcessor
 
                     if (!string.IsNullOrWhiteSpace(doctor.PhoneNumber))
                     {
+                        var smsText = $"New appointment booked for {payload.AppointmentDateTime:g}.";
                         try
                         {
-                            await _sms.SendAsync(doctor.PhoneNumber,
-                                $"New appointment booked for {payload.AppointmentDateTime:g}.");
+                            await _sms.SendAsync(doctor.PhoneNumber, smsText);
                         }
                         catch (Exception ex)
                         {
                             _logger.LogWarning(ex,
-                                "SMS delivery failed for doctor {DoctorId} on appointment {AppointmentId}.",
+                                "SMS delivery failed for doctor {DoctorId} on appointment {AppointmentId}; enqueuing independent SMS retry.",
                                 doctor.Id, payload.AppointmentId);
+
+                            _db.OutboxMessages.Add(new OutboxMessage
+                            {
+                                Type = OutboxMessageTypes.SendDoctorSms,
+                                Payload = JsonSerializer.Serialize(new SendDoctorSmsOutbox(
+                                    doctor.Id, apptId, doctor.PhoneNumber, smsText))
+                            });
                         }
                     }
                 }
 
                 await _email.SendAsync(payload.PatientEmail, "Appointment Confirmation",
                     $"Dear {payload.PatientName}, your appointment is scheduled for {payload.AppointmentDateTime:f}.");
+                break;
+            }
+            case OutboxMessageTypes.SendDoctorSms:
+            {
+                var payload = JsonSerializer.Deserialize<SendDoctorSmsOutbox>(message.Payload)
+                    ?? throw new InvalidOperationException("Invalid SendDoctorSms outbox payload.");
+                await _sms.SendAsync(payload.PhoneNumber, payload.Message);
                 break;
             }
             case OutboxMessageTypes.AppointmentConfirmed:

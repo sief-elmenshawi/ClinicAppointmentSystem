@@ -1,4 +1,9 @@
-﻿using Clinic.API;
+﻿using System.Globalization;
+using System.Net;
+using System.Security.Claims;
+using System.Threading.RateLimiting;
+using Asp.Versioning;
+using Clinic.API;
 using Clinic.Application;
 using Clinic.Application.Interfaces;
 using Clinic.Infrastructure;
@@ -10,10 +15,8 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Localization;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
-using Asp.Versioning;
+using Microsoft.OpenApi;
 using Serilog;
-using System.Globalization;
-using System.Threading.RateLimiting;
 
 Log.Logger = new LoggerConfiguration()
     .WriteTo.Console()
@@ -30,7 +33,29 @@ try
 
     builder.Services.AddControllers();
     builder.Services.AddEndpointsApiExplorer();
-    builder.Services.AddSwaggerGen();
+    builder.Services.AddSwaggerGen(options =>
+    {
+        options.SwaggerDoc("v1", new OpenApiInfo
+        {
+            Title = "Clinic Appointment System API",
+            Version = "v1"
+        });
+
+        options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+        {
+            Name = "Authorization",
+            Type = SecuritySchemeType.Http,
+            Scheme = "bearer",
+            BearerFormat = "JWT",
+            In = ParameterLocation.Header,
+            Description = "Enter JWT Bearer token."
+        });
+
+        options.AddSecurityRequirement(document => new OpenApiSecurityRequirement
+        {
+            [new OpenApiSecuritySchemeReference("Bearer", document)] = []
+        });
+    });
     builder.Services.AddProblemDetails();
 
     builder.Services.AddApiVersioning(options =>
@@ -61,9 +86,15 @@ try
     var rateLimitingEnabled = !builder.Configuration.GetValue<bool>("DisableRateLimiting");
     if (rateLimitingEnabled)
     {
+        static string GetClientPartitionKey(HttpContext context) =>
+            context.User?.FindFirstValue(ClaimTypes.NameIdentifier)
+            ?? context.Connection.RemoteIpAddress?.ToString()
+            ?? "unknown";
+
         builder.Services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
             options.AddPolicy("AuthPolicy", context =>
                 RateLimitPartition.GetFixedWindowLimiter(
                     partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -77,10 +108,21 @@ try
 
             options.AddPolicy("PublicReadPolicy", context =>
                 RateLimitPartition.GetFixedWindowLimiter(
-                    partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                    partitionKey: GetClientPartitionKey(context),
                     factory: _ => new FixedWindowRateLimiterOptions
                     {
                         PermitLimit = 120,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0,
+                        QueueProcessingOrder = QueueProcessingOrder.OldestFirst
+                    }));
+
+            options.AddPolicy("AuthenticatedWritePolicy", context =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: GetClientPartitionKey(context),
+                    factory: _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 60,
                         Window = TimeSpan.FromMinutes(1),
                         QueueLimit = 0,
                         QueueProcessingOrder = QueueProcessingOrder.OldestFirst
@@ -117,11 +159,34 @@ try
         new AcceptLanguageHeaderRequestCultureProvider()
     };
 
-    app.UseForwardedHeaders(new ForwardedHeadersOptions
+    var forwardedHeadersOptions = new ForwardedHeadersOptions
     {
         ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
-    });
+    };
 
+    if (builder.Configuration.GetValue<bool>("ForwardedHeaders:TrustAllProxies"))
+    {
+        forwardedHeadersOptions.KnownIPNetworks.Clear();
+        forwardedHeadersOptions.KnownProxies.Clear();
+    }
+    else
+    {
+        var knownProxies = builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [];
+        foreach (var proxyIp in knownProxies)
+        {
+            if (IPAddress.TryParse(proxyIp, out var ip))
+                forwardedHeadersOptions.KnownProxies.Add(ip);
+        }
+
+        var knownNetworks = builder.Configuration.GetSection("ForwardedHeaders:KnownNetworks").Get<string[]>() ?? [];
+        foreach (var cidr in knownNetworks)
+        {
+            if (System.Net.IPNetwork.TryParse(cidr, out var network))
+                forwardedHeadersOptions.KnownIPNetworks.Add(network);
+        }
+    }
+
+    app.UseForwardedHeaders(forwardedHeadersOptions);
     app.UseRequestLocalization(localizationOptions);
     app.UseSerilogRequestLogging();
     app.UseMiddleware<Clinic.API.Middlewares.ExceptionHandlingMiddleware>();
@@ -132,17 +197,18 @@ try
         app.UseSwaggerUI();
     }
 
-    if (!app.Environment.IsDevelopment())
+    if (!app.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("HttpsRedirection:Enabled"))
     {
         app.UseHttpsRedirection();
     }
+
     app.UseResponseCompression();
     app.UseCors("Frontend");
+    app.UseAuthentication();
     if (rateLimitingEnabled)
     {
         app.UseRateLimiter();
     }
-    app.UseAuthentication();
     app.UseAuthorization();
 
     var hangfireEnabled = !builder.Configuration.GetValue<bool>("DisableHangfire") && !builder.Configuration.GetValue<bool>("UseInMemoryDatabase");
@@ -181,7 +247,6 @@ try
         }
     }
 
-    // Recurring Jobs (Hangfire)
     if (hangfireEnabled)
     {
         using var jobScope = app.Services.CreateScope();
@@ -215,5 +280,3 @@ finally
 }
 
 public partial class Program { }
-
-

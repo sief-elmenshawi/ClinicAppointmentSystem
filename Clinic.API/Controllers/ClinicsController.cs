@@ -1,4 +1,6 @@
 ﻿using Clinic.Application.Features.Clinics.Commands.CreateClinic;
+using Clinic.Application.Features.Clinics.Commands.DeleteClinic;
+using Clinic.Application.Features.Clinics.Commands.UpdateClinic;
 using Clinic.Application.Features.Clinics.Queries.GetAllClinics;
 using Clinic.Application.Features.Clinics.Queries.GetClinicDay;
 using MediatR;
@@ -23,11 +25,32 @@ public class ClinicsController : ApiControllerBase
 
     // POST /api/clinics
     [Authorize(Roles = "Admin")]
+    [EnableRateLimiting("AuthenticatedWritePolicy")]
     [HttpPost]
     public async Task<IActionResult> Create(CreateClinicCommand command)
     {
         var result = await Mediator.Send(command);
         return result.ToHttpResult();
+    }
+
+    // PUT /api/clinics/{id}
+    [Authorize(Roles = "Admin")]
+    [EnableRateLimiting("AuthenticatedWritePolicy")]
+    [HttpPut("{id:int}")]
+    public async Task<IActionResult> Update(int id, UpdateClinicRequest request)
+    {
+        var result = await Mediator.Send(new UpdateClinicCommand(id, request.Name));
+        return result.ToHttpActionResult();
+    }
+
+    // DELETE /api/clinics/{id}
+    [Authorize(Roles = "Admin")]
+    [EnableRateLimiting("AuthenticatedWritePolicy")]
+    [HttpDelete("{id:int}")]
+    public async Task<IActionResult> Delete(int id)
+    {
+        var result = await Mediator.Send(new DeleteClinicCommand(id));
+        return result.ToHttpActionResult();
     }
 
     // GET /api/clinics/day?date=2026-09-12&clinicId=1&specializationId=2
@@ -42,3 +65,5 @@ public class ClinicsController : ApiControllerBase
         return result.ToHttpResult();
     }
 }
+
+public record UpdateClinicRequest(string Name);

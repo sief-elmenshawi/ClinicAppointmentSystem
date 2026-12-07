@@ -108,6 +108,12 @@ dotnet run --project Clinic.API
 | `JwtSettings__Secret` | (required) | 32+ char signing key. **Production must override; startup fails otherwise** |
 | `JwtSettings__ExpiryMinutes` | `60` | Access token lifetime |
 | `Cors__AllowedOrigins__0` | `http://localhost:5173` | Comma-separated origins allowed to call the API |
+| `Clinic__TimeZoneId` | Local server timezone | Explicit clinic timezone (e.g. `Africa/Cairo`) for slot/cleanup calculations |
+| `HttpsRedirection__Enabled` | `false` | Enable HTTPS redirection outside Development (enable behind TLS termination) |
+| `ForwardedHeaders__TrustAllProxies` | `false` | Trust forwarded headers from any proxy (or configure `KnownProxies` / `KnownNetworks`) |
+| `AdminSeed__Email` / `AdminSeed__Password` | `admin@clinic.com` / (dev only) | Initial Admin account credentials for Production seeding |
+| `EmailSettings__Enabled` / `SmsSettings__Enabled` | `false` | Enable real SMTP email and HTTP/webhook SMS delivery |
+| `Hangfire__DashboardUser` / `Hangfire__DashboardPassword` | (unset) | Optional Basic Auth credentials for `/hangfire` browser access |
 
 ## Running the Tests
 
@@ -115,11 +121,10 @@ dotnet run --project Clinic.API
 dotnet test Clinic.Tests/Clinic.Tests.csproj
 ```
 
-The handler integration tests boot an isolated in-memory EF Core context per
-test — no database or external services needed. Coverage includes happy-path
-booking, doctor/patient-not-found, outside-working-hours, invalid slot
-alignment, duplicate slot rejection, event publication, and specialization
-creation.
+The test suite combines:
+- **Unit & Handler Tests** (`CreateAppointmentCommandHandlerTests`, `CreateSpecializationCommandHandlerTests`, `ComprehensiveHandlerTests`)
+- **HTTP Integration Tests** (`ApiIntegrationTests` via `WebApplicationFactory<Program>`)
+- **Relational DB Constraint Tests** (`RelationalDbTests` via SQLite in-memory enforcing filtered unique indexes, foreign keys, and relational `ExecuteUpdate`/`ExecuteDelete` paths)
 
 ## Key Things to Point to in Interviews
 

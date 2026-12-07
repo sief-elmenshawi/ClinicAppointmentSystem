@@ -1,0 +1,43 @@
+name: Clinic API CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore Clinic.APISolution.slnx
+
+      - name: Build (Release)
+        run: dotnet build Clinic.APISolution.slnx --no-restore -c Release
+
+      - name: Run tests
+        run: dotnet test Clinic.APISolution.slnx --no-build -c Release --verbosity normal
+
+      - name: Check vulnerable packages
+        run: dotnet list Clinic.APISolution.slnx package --vulnerable --include-transitive
+
+  docker-build:
+    runs-on: ubuntu-latest
+    needs: build-and-test
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t clinic-api:ci .

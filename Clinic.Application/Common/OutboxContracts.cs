@@ -5,6 +5,7 @@ public static class OutboxMessageTypes
     public const string AppointmentCreated = "AppointmentCreated";
     public const string AppointmentConfirmed = "AppointmentConfirmed";
     public const string AppointmentRescheduled = "AppointmentRescheduled";
+    public const string SendDoctorSms = "SendDoctorSms";
 }
 
 public sealed record AppointmentCreatedOutbox(
@@ -27,3 +28,9 @@ public sealed record AppointmentRescheduledOutbox(
     string PatientName,
     DateTime OldDateTime,
     DateTime NewDateTime);
+
+public sealed record SendDoctorSmsOutbox(
+    int DoctorId,
+    int? AppointmentId,
+    string PhoneNumber,
+    string Message);
