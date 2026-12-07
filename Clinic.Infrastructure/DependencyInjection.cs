@@ -4,6 +4,7 @@ using Clinic.Infrastructure.Identity;
 using Clinic.Infrastructure.Persistence;
 using Clinic.Infrastructure.Services;
 using Hangfire;
+using Hangfire.PostgreSql;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -23,12 +24,25 @@ public static class DependencyInjection
     {
         var useInMemory = configuration.GetValue<bool>("UseInMemoryDatabase");
         var disableHangfire = configuration.GetValue<bool>("DisableHangfire");
-        var connectionString = configuration.GetConnectionString("DefaultConnection");
+        var connectionString = configuration.GetConnectionString("DefaultConnection")
+            ?? configuration["DATABASE_URL"];
+        var isPostgres = !useInMemory && ConnectionStringNormalizer.IsPostgresProvider(
+            configuration["Database:Provider"],
+            connectionString);
 
         if (useInMemory)
         {
             var dbName = configuration["InMemoryDatabaseName"] ?? "ClinicTestDb";
             services.AddDbContextPool<ApplicationDbContext>(options => options.UseInMemoryDatabase(dbName));
+        }
+        else if (isPostgres)
+        {
+            var normalizedConn = ConnectionStringNormalizer.NormalizePostgres(
+                connectionString ?? throw new InvalidOperationException("Postgres connection string is missing."));
+            services.AddDbContextPool<PostgresApplicationDbContext>(options =>
+                options.UseNpgsql(normalizedConn));
+            services.AddScoped<ApplicationDbContext>(provider =>
+                provider.GetRequiredService<PostgresApplicationDbContext>());
         }
         else
         {
@@ -59,7 +73,10 @@ public static class DependencyInjection
         services.AddScoped<IJwtTokenGenerator, JwtTokenGenerator>();
 
         // Caching (Redis if configured, otherwise in-memory for local/dev)
-        var redisConnection = configuration.GetConnectionString("Redis") ?? configuration["Redis:Configuration"];
+        var rawRedisConnection = configuration.GetConnectionString("Redis") ?? configuration["Redis:Configuration"];
+        var redisConnection = !string.IsNullOrWhiteSpace(rawRedisConnection)
+            ? ConnectionStringNormalizer.NormalizeRedis(rawRedisConnection)
+            : null;
         if (!string.IsNullOrWhiteSpace(redisConnection))
         {
             services.AddStackExchangeRedisCache(options =>
@@ -135,11 +152,23 @@ public static class DependencyInjection
 
         if (!disableHangfire && !useInMemory)
         {
-            services.AddHangfire(config => config
-                .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
-                .UseSimpleAssemblyNameTypeSerializer()
-                .UseRecommendedSerializerSettings()
-                .UseSqlServerStorage(connectionString));
+            services.AddHangfire(config =>
+            {
+                config
+                    .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
+                    .UseSimpleAssemblyNameTypeSerializer()
+                    .UseRecommendedSerializerSettings();
+
+                if (isPostgres)
+                {
+                    var normalizedConn = ConnectionStringNormalizer.NormalizePostgres(connectionString!);
+                    config.UsePostgreSqlStorage(options => options.UseNpgsqlConnection(normalizedConn));
+                }
+                else
+                {
+                    config.UseSqlServerStorage(connectionString);
+                }
+            });
 
             services.AddHangfireServer();
         }

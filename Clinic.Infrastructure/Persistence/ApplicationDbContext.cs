@@ -11,6 +11,9 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>, IApplica
     public ApplicationDbContext(DbContextOptions<ApplicationDbContext> options)
         : base(options) { }
 
+    protected ApplicationDbContext(DbContextOptions options)
+        : base(options) { }
+
     public DbSet<Department> Departments => Set<Department>();
     public DbSet<Doctor> Doctors => Set<Doctor>();
     public DbSet<Patient> Patients => Set<Patient>();
@@ -40,5 +43,22 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>, IApplica
         builder.Entity<Notification>().HasQueryFilter(n =>
             (n.Doctor == null || !n.Doctor.IsDeleted)
             && (n.Patient == null || !n.Patient.IsDeleted));
+
+        if (Database.IsNpgsql())
+        {
+            builder.Entity<Appointment>(entity =>
+            {
+                entity.HasIndex(a => new { a.DoctorId, a.AppointmentDateTime })
+                    .IsUnique()
+                    .HasFilter("\"Status\" <> 4");
+
+                entity.Property(a => a.RowVersion)
+                    .ValueGeneratedNever()
+                    .IsConcurrencyToken(false);
+
+                entity.Property<uint>("xmin")
+                    .IsRowVersion();
+            });
+        }
     }
 }

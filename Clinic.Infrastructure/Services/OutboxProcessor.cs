@@ -49,6 +49,20 @@ public class OutboxProcessor : IOutboxProcessor
             await ProcessBatchAsync(messages, cancellationToken);
             await tx.CommitAsync(CancellationToken.None);
         }
+        else if (_db.Database.IsNpgsql())
+        {
+            await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken);
+            var messages = await _db.OutboxMessages
+                .FromSqlRaw(
+                    "SELECT * FROM \"OutboxMessages\" " +
+                    "WHERE \"ProcessedOnUtc\" IS NULL AND \"Attempts\" < 10 " +
+                    "ORDER BY \"OccurredOnUtc\" " +
+                    "LIMIT 50 FOR UPDATE SKIP LOCKED")
+                .ToListAsync(cancellationToken);
+
+            await ProcessBatchAsync(messages, cancellationToken);
+            await tx.CommitAsync(CancellationToken.None);
+        }
         else
         {
             var messages = await _db.OutboxMessages

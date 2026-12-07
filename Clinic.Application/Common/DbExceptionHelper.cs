@@ -25,6 +25,13 @@ public static class DbExceptionHelper
                 {
                     return true;
                 }
+
+                if (inner.GetType().Name == "PostgresException"
+                    && inner.GetType().GetProperty("SqlState")?.GetValue(inner) is string sqlState
+                    && sqlState == "23505")
+                {
+                    return true;
+                }
             }
 
             if (inner.Message.Contains("duplicate key", StringComparison.OrdinalIgnoreCase)

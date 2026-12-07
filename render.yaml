@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: clinic-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: Database__Provider
+        value: Postgres
+      - key: Database__ApplyMigrationsOnStartup
+        value: "true"
+      - key: Database__SeedOnStartup
+        value: "false"
+      - key: ConnectionStrings__DefaultConnection
+        sync: false
+      - key: JwtSettings__Secret
+        generateValue: true
+      - key: ForwardedHeaders__TrustAllProxies
+        value: "true"
+      - key: ConnectionStrings__Redis
+        sync: false
+      - key: Cors__AllowedOrigins__0
+        value: https://localhost
+      - key: AdminSeed__Email
+        value: admin@clinic.local
+      - key: AdminSeed__Password
+        sync: false
